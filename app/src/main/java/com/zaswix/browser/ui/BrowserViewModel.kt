@@ -1065,27 +1065,43 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (!media.isDownloadable) return
         val targetUrl = variant?.url ?: media.url
         dismissModal()
-        viewModelScope.launch {
-            val cookie = tabManager.queryCookiesForUrl(targetUrl, media.isPrivate)
-            val result = DownloadExecutor.enqueueDetectedMediaDownload(
-                context = appContext,
-                media = media,
-                targetUrl = targetUrl,
-                repository = repository,
-                cookie = cookie,
-                onPrivateProgress = { record ->
-                    upsertPrivateDownload(record)
-                },
-            )
-            result.fold(
-                onSuccess = { name ->
-                    emitMessage(appContext.getString(R.string.snackbar_download_enqueued, name))
-                },
-                onFailure = { error ->
-                    val reason = error.localizedMessage ?: "Download failed"
-                    emitMessage(appContext.getString(R.string.snackbar_download_failed, reason))
-                },
-            )
+        var downloadJob: Job? = null
+        downloadJob = viewModelScope.launch {
+            try {
+                val cookie = tabManager.queryCookiesForUrl(targetUrl, media.isPrivate)
+                val result = DownloadExecutor.enqueueDetectedMediaDownload(
+                    context = appContext,
+                    media = media,
+                    targetUrl = targetUrl,
+                    repository = repository,
+                    cookie = cookie,
+                    onPrivateProgress = { record ->
+                        upsertPrivateDownload(record)
+                    },
+                )
+                result.fold(
+                    onSuccess = { name ->
+                        val msgRes = if (media.isPrivate) {
+                            R.string.snackbar_private_download_completed
+                        } else {
+                            R.string.snackbar_download_enqueued
+                        }
+                        emitMessage(appContext.getString(msgRes, name))
+                    },
+                    onFailure = { error ->
+                        if (error is CancellationException) return@fold
+                        val reason = error.localizedMessage ?: "Download failed"
+                        emitMessage(appContext.getString(R.string.snackbar_download_failed, reason))
+                    },
+                )
+            } finally {
+                if (media.isPrivate) {
+                    downloadJob?.let { activePrivateDownloadJobs.remove(it) }
+                }
+            }
+        }
+        if (media.isPrivate) {
+            activePrivateDownloadJobs.add(downloadJob)
         }
     }
 

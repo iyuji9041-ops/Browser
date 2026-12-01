@@ -198,9 +198,8 @@ class DownloadForegroundService : Service() {
                         pausedNames.add(record.fileName)
                         val bytesOnDisk = record.tempFilePath
                             .takeIf { it.isNotBlank() }
-                            ?.let { File(it) }
-                            ?.takeIf { it.exists() }
-                            ?.length()
+                            ?.let { stagingLength(File(it)) }
+                            ?.takeIf { it > 0L }
                             ?: record.bytesDownloaded
                         repository.upsertDownload(
                             record.copy(
@@ -255,8 +254,11 @@ class DownloadForegroundService : Service() {
             }
 
             val stagingDir = File(applicationContext.filesDir, STAGING_DIR).apply { mkdirs() }
+            val isHls = initialRecord.streamType == "hls"
             val partFile = if (initialRecord.tempFilePath.isNotBlank()) {
                 File(initialRecord.tempFilePath)
+            } else if (isHls) {
+                File(stagingDir, "hls_${initialRecord.id}")
             } else {
                 File(stagingDir, "${initialRecord.id}.part")
             }
@@ -272,7 +274,6 @@ class DownloadForegroundService : Service() {
             try {
                 checkSufficientStorage(stagingDir, remainingBytes = null)
 
-                val existingBytes = if (partFile.exists()) partFile.length() else 0L
                 var cookieHeader = ephemeralCookies[downloadId]
                 if (cookieHeader.isNullOrBlank()) {
                     // Cookies live strictly in memory; after a process restart try the live cookie
@@ -285,6 +286,68 @@ class DownloadForegroundService : Service() {
                     }
                 }
 
+                if (isHls) {
+                    var lastUiEmitMs = 0L
+                    var lastNotifMs = 0L
+                    val hlsResult = HlsMediaDownloader.downloadHlsStream(
+                        playlistUrl = currentRecord.url,
+                        workDir = partFile,
+                        userAgent = currentRecord.userAgent,
+                        cookie = cookieHeader,
+                        referer = currentRecord.referer,
+                        onProgress = { downloadedBytes, estimatedTotal ->
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiEmitMs >= UI_EMIT_INTERVAL_MS) {
+                                lastUiEmitMs = now
+                                currentRecord = currentRecord.copy(
+                                    bytesDownloaded = downloadedBytes,
+                                    totalBytes = estimatedTotal,
+                                )
+                                repository.upsertDownload(currentRecord)
+                            }
+                            if (now - lastNotifMs >= NOTIF_EMIT_INTERVAL_MS) {
+                                lastNotifMs = now
+                                val percent = if (estimatedTotal > 0L) {
+                                    ((downloadedBytes * 100L) / estimatedTotal).toInt().coerceIn(0, 100)
+                                } else {
+                                    -1
+                                }
+                                notificationManager.notify(
+                                    NOTIFICATION_ID_PROGRESS,
+                                    buildProgressNotification(
+                                        title = currentRecord.fileName,
+                                        progressPercent = percent,
+                                        activeCount = activeJobs.size.coerceAtLeast(1),
+                                    ),
+                                )
+                            }
+                        },
+                    )
+                    val finalFileName = replaceFileExtension(currentRecord.fileName, hlsResult.extension)
+                    val finalUri = publishCompletedFile(
+                        partFile = hlsResult.outputFile,
+                        fileName = finalFileName,
+                        mimeType = hlsResult.mimeType,
+                        relativeSubdir = currentRecord.relativeSubdir,
+                    )
+                    deleteStagingFile(partFile.absolutePath)
+                    val completedRecord = currentRecord.copy(
+                        fileName = finalFileName,
+                        mimeType = hlsResult.mimeType,
+                        contentUri = finalUri.toString(),
+                        tempFilePath = "",
+                        bytesDownloaded = hlsResult.totalBytes,
+                        totalBytes = hlsResult.totalBytes,
+                        status = DownloadStatus.COMPLETED,
+                        errorMessage = "",
+                    )
+                    repository.upsertDownload(completedRecord, persistImmediately = true)
+                    ephemeralCookies.remove(downloadId)
+                    postCompletionNotification(completedRecord.fileName, success = true)
+                    return@launch
+                }
+
+                val existingBytes = if (partFile.exists()) partFile.length() else 0L
                 val opened = openFollowingRedirects(
                     initialUrl = currentRecord.url,
                     existingBytes = existingBytes,
@@ -428,7 +491,12 @@ class DownloadForegroundService : Service() {
                 }
 
                 // Publish completed file into public MediaStore Downloads (API 29+) or external downloads dir.
-                val finalUri = publishCompletedFile(partFile, currentRecord.fileName, currentRecord.mimeType)
+                val finalUri = publishCompletedFile(
+                    partFile = partFile,
+                    fileName = currentRecord.fileName,
+                    mimeType = currentRecord.mimeType,
+                    relativeSubdir = currentRecord.relativeSubdir,
+                )
                 val completedRecord = currentRecord.copy(
                     contentUri = finalUri.toString(),
                     tempFilePath = "",
@@ -446,7 +514,7 @@ class DownloadForegroundService : Service() {
                 } else if (pausedIds.remove(downloadId)) {
                     repository.upsertDownload(
                         currentRecord.copy(
-                            bytesDownloaded = if (partFile.exists()) partFile.length() else currentRecord.bytesDownloaded,
+                            bytesDownloaded = stagingLength(partFile).takeIf { it > 0L } ?: currentRecord.bytesDownloaded,
                             status = DownloadStatus.PAUSED,
                             errorMessage = "",
                         ),
@@ -465,7 +533,7 @@ class DownloadForegroundService : Service() {
                 }
             } catch (error: Throwable) {
                 val diagnostic = classifyDownloadError(error)
-                val bytesOnDisk = if (partFile.exists()) partFile.length() else currentRecord.bytesDownloaded
+                val bytesOnDisk = stagingLength(partFile).takeIf { it > 0L } ?: currentRecord.bytesDownloaded
                 // Preserve partFile on network/storage error so the user can tap Retry/Resume later.
                 repository.upsertDownload(
                     currentRecord.copy(
@@ -568,12 +636,20 @@ class DownloadForegroundService : Service() {
         partFile: File,
         fileName: String,
         mimeType: String,
+        relativeSubdir: String = "",
     ): Uri {
         val resolvedMime = mimeType.ifBlank { "application/octet-stream" }
+        val cleanSubdir = relativeSubdir.trim().trim('/')
         val finalUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, fileName)
                 put(MediaStore.Downloads.MIME_TYPE, resolvedMime)
+                if (cleanSubdir.isNotEmpty()) {
+                    put(
+                        MediaStore.Downloads.RELATIVE_PATH,
+                        "${Environment.DIRECTORY_DOWNLOADS}/$cleanSubdir",
+                    )
+                }
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val resolver = applicationContext.contentResolver
@@ -597,8 +673,9 @@ class DownloadForegroundService : Service() {
                 throw e
             }
         } else {
-            val downloadsDir = applicationContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+            val baseDownloadsDir = applicationContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
                 ?: File(applicationContext.filesDir, "downloads")
+            val downloadsDir = if (cleanSubdir.isNotEmpty()) File(baseDownloadsDir, cleanSubdir) else baseDownloadsDir
             downloadsDir.mkdirs()
             val target = uniqueFile(downloadsDir, fileName)
             partFile.inputStream().use { input ->
@@ -632,8 +709,23 @@ class DownloadForegroundService : Service() {
 
     private fun deleteStagingFile(path: String) {
         if (path.isNotBlank()) {
-            runCatching { File(path).delete() }
+            runCatching { File(path).deleteRecursively() }
         }
+    }
+
+    private fun stagingLength(target: File): Long {
+        if (!target.exists()) return 0L
+        return if (target.isDirectory) {
+            target.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+        } else {
+            target.length()
+        }
+    }
+
+    private fun replaceFileExtension(fileName: String, newExt: String): String {
+        val dot = fileName.lastIndexOf('.')
+        val base = if (dot > 0) fileName.substring(0, dot) else fileName
+        return "$base.$newExt"
     }
 
     private fun stopForegroundCompat() {
@@ -781,7 +873,6 @@ class DownloadForegroundService : Service() {
         notificationManager.notify((System.currentTimeMillis() and 0x7FFF).toInt() + 2000, notification)
     }
 
-    private class LowStorageException(message: String) : IOException(message)
     private class SignInRequiredException(message: String) : IOException(message)
 
     companion object {

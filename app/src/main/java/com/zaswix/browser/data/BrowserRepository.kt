@@ -52,6 +52,10 @@ data class DownloadRecord(
     val createdAt: Long = System.currentTimeMillis(),
     // Marks ephemeral in-memory private-tab downloads so UI can label them and storage never persists them.
     val isPrivate: Boolean = false,
+    // Optional public Downloads subfolder (e.g. "Zaswix" for detected media -> Downloads/Zaswix).
+    val relativeSubdir: String = "",
+    // Empty for direct HTTP files, or "hls" / "dash" for segmented streams.
+    val streamType: String = "",
 )
 
 /**
@@ -305,8 +309,14 @@ class BrowserRepository internal constructor(
                     .getOrDefault(DownloadStatus.FAILED)
                 val systemId = obj.optLong("systemDownloadId", -1L)
                 val tempPath = obj.optString("tempFilePath")
-                val hasPartialFile = tempPath.isNotBlank() && File(tempPath).exists()
-                val bytesOnDisk = if (hasPartialFile) File(tempPath).length() else obj.optLong("bytesDownloaded", 0L)
+                val tempTarget = tempPath.takeIf { it.isNotBlank() }?.let { File(it) }
+                val hasPartialFile = tempTarget?.exists() == true
+                val bytesOnDisk = when {
+                    tempTarget != null && tempTarget.isDirectory ->
+                        tempTarget.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+                    hasPartialFile -> tempTarget?.length() ?: 0L
+                    else -> obj.optLong("bytesDownloaded", 0L)
+                }
                 // Any in-app record still marked DOWNLOADING on app start without an active job
                 // was interrupted by process death/crash and must be reset to PAUSED so it can resume.
                 val normalizedStatus = if (parsedStatus == DownloadStatus.DOWNLOADING &&
@@ -340,6 +350,8 @@ class BrowserRepository internal constructor(
                         status = normalizedStatus,
                         errorMessage = obj.optString("errorMessage"),
                         createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
+                        relativeSubdir = obj.optString("relativeSubdir"),
+                        streamType = obj.optString("streamType"),
                     ),
                 )
             }
@@ -367,7 +379,9 @@ class BrowserRepository internal constructor(
                     .put("totalBytes", item.totalBytes)
                     .put("status", item.status.name)
                     .put("errorMessage", item.errorMessage)
-                    .put("createdAt", item.createdAt),
+                    .put("createdAt", item.createdAt)
+                    .put("relativeSubdir", item.relativeSubdir)
+                    .put("streamType", item.streamType),
             )
         }
         writeJsonArray(downloadsFile, array)
