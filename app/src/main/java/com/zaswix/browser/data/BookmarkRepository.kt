@@ -403,9 +403,9 @@ class BookmarkRepository(context: Context) {
         internal fun parseBookmarksNetscapeHtml(rawHtml: String): ParsedNetscapeHtml {
             if (rawHtml.isBlank()) return ParsedNetscapeHtml(emptyList(), 0)
 
-            // Linear tag scanner so nested <DL> blocks never swallow inner <H3>/<A> tags and
-            // unclosed <H3>/<A>/<DT>/<p> tags in malformed HTML are closed gracefully.
-            val tagRegex = Regex("(?is)<(/?)(dl|h3|a)\\b([^>]*)>")
+            // Linear tag scanner (respecting quoted attributes so '>' inside data: URLs never
+            // splits a tag prematurely) and closing unclosed <H3>/<A> tags gracefully.
+            val tagRegex = Regex("(?is)<(/?)(dl|h3|a)\\b((?:[^\"'>]|\"[^\"]*\"|'[^']*')*)>")
             val hrefRegex = Regex("(?is)\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))")
             val addDateRegex = Regex("(?is)\\badd_date\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))")
             val stripTagsRegex = Regex("<[^>]+>")
