@@ -65,6 +65,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.zaswix.browser.R
 import com.zaswix.browser.data.BookmarkRepository
@@ -98,6 +101,7 @@ import com.zaswix.browser.ui.components.ToolsBottomSheet
 import com.zaswix.browser.ui.components.WebPromptOverlay
 import com.zaswix.browser.util.BiometricAuthDenyReason
 import com.zaswix.browser.util.BiometricAuthHelper
+import com.zaswix.browser.util.DefaultBrowserHelper
 
 @Composable
 fun BrowserScreen(
@@ -119,6 +123,7 @@ fun BrowserScreen(
     val isFullScreen = uiState.tabsState.isFullScreen
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var isEditingUrl by rememberSaveable { mutableStateOf(false) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -127,6 +132,23 @@ fun BrowserScreen(
         viewModel.snackbarMessages.collect { message ->
             snackbarHostState.showSnackbar(message)
         }
+    }
+
+    // Refresh default-browser role state whenever the user returns from system settings/role prompt.
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.refreshDefaultBrowserStatus()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val defaultBrowserLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult(),
+    ) {
+        viewModel.refreshDefaultBrowserStatus()
     }
 
     // Fullscreen video orientation lock + immersive system bars controller
@@ -669,7 +691,12 @@ fun BrowserScreen(
                 preferences = uiState.preferences,
                 installedExtensions = uiState.installedExtensions,
                 savedLoginsCount = uiState.savedLogins.size,
+                isDefaultBrowser = uiState.isDefaultBrowser,
                 onDismiss = { viewModel.dismissModal() },
+                onSetDefaultBrowser = {
+                    val intent = DefaultBrowserHelper.createRequestDefaultBrowserIntent(context)
+                    runCatching { defaultBrowserLauncher.launch(intent) }
+                },
                 onSelectSearchEngine = { viewModel.selectSearchEngine(it) },
                 onToggleSearchSuggestions = { viewModel.setSearchSuggestionsEnabled(it) },
                 onToggleHttpsOnly = { viewModel.setHttpsOnlyEnabled(it) },

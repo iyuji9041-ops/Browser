@@ -47,8 +47,13 @@ class MainActivity : FragmentActivity() {
         // Schedule 24-hour network-constrained extension auto-updates via WorkManager.
         ExtensionUpdateWorker.schedulePeriodicUpdates(applicationContext)
 
-        val launchedFromExternalLink = intent?.action == Intent.ACTION_VIEW && !intent.dataString.isNullOrBlank()
-        handleIncomingIntent(intent)
+        val launchedFromExternalLink = intent?.action == Intent.ACTION_VIEW ||
+            intent?.action == Intent.ACTION_WEB_SEARCH ||
+            intent?.action == Intent.ACTION_SEND
+        if (savedInstanceState == null) {
+            // Only process the launch intent once on fresh creation so rotation does not duplicate tabs.
+            handleIncomingIntent(intent)
+        }
 
         setContent {
             ZaswixBrowserTheme {
@@ -73,17 +78,6 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_VIEW) {
-            val incomingUrl = intent.dataString
-            if (!incomingUrl.isNullOrBlank()) {
-                val isWebApp = intent.getBooleanExtra(WebAppShortcutHelper.EXTRA_WEBAPP_MODE, false)
-                val appTitle = intent.getStringExtra(WebAppShortcutHelper.EXTRA_WEBAPP_TITLE).orEmpty()
-                viewModel.handleExternalUrl(
-                    url = incomingUrl,
-                    standaloneWebApp = isWebApp,
-                    appTitle = appTitle,
-                )
-            }
-        }
+        viewModel.handleIncomingIntent(intent)
     }
 }

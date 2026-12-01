@@ -135,6 +135,12 @@
 
     <!-- Settings Sheet -->
     <string name="settings_title">Browser Settings</string>
+    <string name="settings_section_default_browser">Default Browser</string>
+    <string name="settings_default_browser_title">Set as default browser</string>
+    <string name="settings_default_browser_on">Zaswix Browser is your default browser</string>
+    <string name="settings_default_browser_off">Open web links in Zaswix Browser automatically</string>
+    <string name="settings_default_browser_badge_on">Default</string>
+    <string name="settings_default_browser_badge_off">Not default</string>
     <string name="settings_section_search">Default Search Engine</string>
     <string name="settings_section_privacy">Gecko Engine Privacy</string>
     <string name="settings_etp_title">Enhanced Tracking Protection</string>
@@ -187,6 +193,7 @@
     <string name="cd_extensions_button">Open extensions</string>
 
     <string name="snackbar_url_copied">URL copied to clipboard</string>
+    <string name="snackbar_blocked_external_uri">Blocked unsupported external link</string>
     <string name="snackbar_shred_complete">Session data shredded</string>
     <string name="snackbar_shred_failed">Unable to shred all session data</string>
     <string name="snackbar_ext_installing">Installing extension...</string>

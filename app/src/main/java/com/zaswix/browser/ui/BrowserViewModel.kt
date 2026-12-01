@@ -1,6 +1,7 @@
 package com.zaswix.browser.ui
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -42,6 +43,8 @@ import com.zaswix.browser.engine.TabManager
 import com.zaswix.browser.engine.TabsState
 import com.zaswix.browser.media.MediaPlaybackService
 import com.zaswix.browser.model.SearchEngine
+import com.zaswix.browser.util.DefaultBrowserHelper
+import com.zaswix.browser.util.IncomingIntentHelper
 import com.zaswix.browser.util.WebAppShortcutHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -93,6 +96,7 @@ data class BrowserUiState(
     val isShredding: Boolean = false,
     val isWebAppMode: Boolean = false,
     val webAppTitle: String = "",
+    val isDefaultBrowser: Boolean = false,
     val pendingExtensionPrompt: ExtensionPromptRequest? = null,
     val activeExtensionPopup: ActiveExtensionPopup? = null,
     val contextMenuRequest: ContextMenuRequest? = null,
@@ -222,6 +226,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val isShredding = MutableStateFlow(false)
     private val isWebAppMode = MutableStateFlow(false)
     private val webAppTitle = MutableStateFlow("")
+    private val isDefaultBrowser = MutableStateFlow(DefaultBrowserHelper.isDefaultBrowser(appContext))
 
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
@@ -247,6 +252,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val modal: ActiveModal,
         val isWebApp: Boolean,
         val webAppTitle: String,
+        val isDefaultBrowser: Boolean,
     )
 
     private data class DataSlice(
@@ -265,14 +271,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val activeExtensionPopup: ActiveExtensionPopup?,
     )
 
+    private val webAppFlagsFlow = combine(
+        isWebAppMode,
+        webAppTitle,
+        isDefaultBrowser,
+    ) { webApp, title, defaultBrowser ->
+        Triple(webApp, title, defaultBrowser)
+    }
+
     private val coreSliceFlow = combine(
         tabManager.state,
         preferencesFlow,
         activeModal,
-        isWebAppMode,
-        webAppTitle,
-    ) { tabs, prefs, modal, webApp, title ->
-        CoreSlice(tabs, prefs, modal, webApp, title)
+        webAppFlagsFlow,
+    ) { tabs, prefs, modal, webAppFlags ->
+        CoreSlice(tabs, prefs, modal, webAppFlags.first, webAppFlags.second, webAppFlags.third)
     }
 
     private val dataSliceFlow = combine(
@@ -331,6 +344,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             isShredding = extSlice.isShredding,
             isWebAppMode = core.isWebApp,
             webAppTitle = core.webAppTitle,
+            isDefaultBrowser = core.isDefaultBrowser,
             pendingExtensionPrompt = extSlice.pendingExtensionPrompt,
             activeExtensionPopup = extSlice.activeExtensionPopup,
             contextMenuRequest = contextMenu,
@@ -370,6 +384,34 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun refreshDefaultBrowserStatus() {
+        isDefaultBrowser.value = DefaultBrowserHelper.isDefaultBrowser(appContext)
+    }
+
+    fun handleIncomingIntent(intent: Intent?) {
+        if (intent == null) return
+        val action = intent.action
+        val resolved = IncomingIntentHelper.resolveIntent(
+            intent = intent,
+            searchEngine = preferencesFlow.value.searchEngine,
+            ownPackageName = appContext.packageName,
+        )
+        if (resolved == null) {
+            if (action == Intent.ACTION_VIEW ||
+                action == Intent.ACTION_WEB_SEARCH ||
+                action == Intent.ACTION_SEND
+            ) {
+                emitMessage(appContext.getString(R.string.snackbar_blocked_external_uri))
+            }
+            return
+        }
+        handleExternalUrl(
+            url = resolved.url,
+            standaloneWebApp = resolved.standaloneWebApp,
+            appTitle = resolved.appTitle,
+        )
+    }
+
     fun handleExternalUrl(
         url: String,
         standaloneWebApp: Boolean = false,
@@ -377,8 +419,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     ) {
         isWebAppMode.value = standaloneWebApp
         webAppTitle.value = if (standaloneWebApp) appTitle else ""
-        val activeTab = tabManager.state.value.activeTab
-        if (activeTab != null && activeTab.isBlank) {
+        val state = tabManager.state.value
+        val activeTab = state.activeTab
+        // Reuse only a lone un-navigated blank tab; whenever existing tabs are present, open a
+        // new tab so incoming links never overwrite or drop the user's open tabs.
+        if (!standaloneWebApp && state.tabs.size == 1 && activeTab != null && activeTab.isBlank) {
             tabManager.loadUrl(url)
         } else {
             tabManager.createNewTab(initialUrl = url, isPrivate = false)
@@ -895,6 +940,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun openModal(modal: ActiveModal) {
         activeModal.value = modal
         if (modal == ActiveModal.SETTINGS || modal == ActiveModal.EXTENSIONS) {
+            refreshDefaultBrowserStatus()
             refreshInstalledExtensions()
         } else if (modal == ActiveModal.DOWNLOADS) {
             viewModelScope.launch {
