@@ -6,6 +6,13 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 
+enum class BiometricAuthDenyReason {
+    NOT_ENROLLED,
+    NO_HARDWARE,
+    USER_CANCELED,
+    ERROR,
+}
+
 /**
  * Gates password autofill behind biometric or device-credential (PIN/pattern/password)
  * authentication so stored credentials cannot be filled silently if the device is unlocked
@@ -18,10 +25,10 @@ object BiometricAuthHelper {
         title: String,
         subtitle: String,
         onAuthenticated: () -> Unit,
-        onDenied: () -> Unit,
+        onDenied: (BiometricAuthDenyReason) -> Unit,
     ) {
         if (activity == null) {
-            onDenied()
+            onDenied(BiometricAuthDenyReason.ERROR)
             return
         }
 
@@ -35,13 +42,24 @@ object BiometricAuthHelper {
                 BiometricManager.Authenticators.DEVICE_CREDENTIAL
         }
 
-        val canAuth = biometricManager.canAuthenticate(authenticators)
-        if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
-            // If the device has no lock screen or biometrics configured at all, deny rather than
-            // bypassing authentication? Wait: on unconfigured emulators without a screen lock,
-            // BIOMETRIC_ERROR_NONE_ENROLLED is returned; inform caller so user gets a clear message.
-            onDenied()
-            return
+        when (biometricManager.canAuthenticate(authenticators)) {
+            BiometricManager.BIOMETRIC_SUCCESS -> Unit
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED -> {
+                // Deny autofill when no screen lock or biometric is enrolled and report the specific reason.
+                onDenied(BiometricAuthDenyReason.NOT_ENROLLED)
+                return
+            }
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE,
+            BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE,
+            BiometricManager.BIOMETRIC_ERROR_UNSUPPORTED,
+            BiometricManager.BIOMETRIC_ERROR_SECURITY_UPDATE_REQUIRED -> {
+                onDenied(BiometricAuthDenyReason.NO_HARDWARE)
+                return
+            }
+            else -> {
+                onDenied(BiometricAuthDenyReason.ERROR)
+                return
+            }
         }
 
         val executor = ContextCompat.getMainExecutor(activity)
@@ -54,7 +72,17 @@ object BiometricAuthHelper {
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    onDenied()
+                    val reason = when (errorCode) {
+                        BiometricPrompt.ERROR_USER_CANCELED,
+                        BiometricPrompt.ERROR_NEGATIVE_BUTTON,
+                        BiometricPrompt.ERROR_CANCELED -> BiometricAuthDenyReason.USER_CANCELED
+                        BiometricPrompt.ERROR_NO_BIOMETRICS,
+                        BiometricPrompt.ERROR_NO_DEVICE_CREDENTIAL -> BiometricAuthDenyReason.NOT_ENROLLED
+                        BiometricPrompt.ERROR_HW_NOT_PRESENT,
+                        BiometricPrompt.ERROR_HW_UNAVAILABLE -> BiometricAuthDenyReason.NO_HARDWARE
+                        else -> BiometricAuthDenyReason.ERROR
+                    }
+                    onDenied(reason)
                 }
             },
         )
@@ -74,7 +102,7 @@ object BiometricAuthHelper {
         runCatching {
             prompt.authenticate(promptInfoBuilder.build())
         }.onFailure {
-            onDenied()
+            onDenied(BiometricAuthDenyReason.ERROR)
         }
     }
 }

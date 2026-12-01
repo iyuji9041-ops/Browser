@@ -297,6 +297,7 @@
     <string name="password_biometric_title">Verify to autofill password</string>
     <string name="password_biometric_subtitle">Authenticate to fill saved credentials for %1$s</string>
     <string name="snackbar_password_auth_failed">Authentication required to autofill password</string>
+    <string name="snackbar_password_auth_not_enrolled">Set a screen lock to use password autofill</string>
     <string name="snackbar_password_saved">Password updated in encrypted vault</string>
     <string name="snackbar_password_save_failed">Could not save password</string>
     <string name="snackbar_password_deleted">Saved login deleted</string>

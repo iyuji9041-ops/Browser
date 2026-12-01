@@ -96,6 +96,7 @@ import com.zaswix.browser.ui.components.TabCrashRecoveryOverlay
 import com.zaswix.browser.ui.components.TabSwitcherSheet
 import com.zaswix.browser.ui.components.ToolsBottomSheet
 import com.zaswix.browser.ui.components.WebPromptOverlay
+import com.zaswix.browser.util.BiometricAuthDenyReason
 import com.zaswix.browser.util.BiometricAuthHelper
 
 @Composable
@@ -827,10 +828,18 @@ fun BrowserScreen(
                     title = context.getString(R.string.password_biometric_title),
                     subtitle = context.getString(R.string.password_biometric_subtitle, host),
                     onAuthenticated = { viewModel.confirmLoginSelect(option) },
-                    onDenied = {
-                        viewModel.emitMessage(
-                            context.getString(R.string.snackbar_password_auth_failed),
-                        )
+                    onDenied = { reason ->
+                        when (reason) {
+                            // Keep user-initiated cancellation silent so dismissing the prompt feels natural.
+                            BiometricAuthDenyReason.USER_CANCELED -> Unit
+                            BiometricAuthDenyReason.NOT_ENROLLED -> viewModel.emitMessage(
+                                context.getString(R.string.snackbar_password_auth_not_enrolled),
+                            )
+                            BiometricAuthDenyReason.NO_HARDWARE,
+                            BiometricAuthDenyReason.ERROR -> viewModel.emitMessage(
+                                context.getString(R.string.snackbar_password_auth_failed),
+                            )
+                        }
                     },
                 )
             },
