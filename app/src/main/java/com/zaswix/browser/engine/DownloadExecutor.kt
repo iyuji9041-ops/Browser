@@ -361,6 +361,7 @@ object DownloadExecutor {
             cookie = cookie,
         )
         fileName
+        }
     }
 
     suspend fun enqueueDetectedMediaDownload(
@@ -466,7 +467,6 @@ object DownloadExecutor {
             )
             fileName
         }
-    }
     }
 
     private suspend fun resolveSessionUserAgent(session: GeckoSession): String? {
