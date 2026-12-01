@@ -115,6 +115,11 @@
     <string name="download_notif_multiple">Downloading %1$d files</string>
     <string name="download_notif_complete">Download complete</string>
     <string name="download_notif_failed">Download failed</string>
+    <string name="download_notif_paused_timeout">Download paused</string>
+    <string name="download_action_resume">Resume</string>
+    <string name="download_paused_system_limit">Paused by the system time limit</string>
+    <string name="download_error_connection_lost_resume">Connection lost, tap Resume</string>
+    <string name="download_error_sign_in_needed">Sign-in needed, open the page and retry</string>
     <string name="download_error_low_storage">Not enough storage space available</string>
     <string name="download_error_network_lost">Network connection lost</string>
     <string name="download_error_generic">Download interrupted</string>

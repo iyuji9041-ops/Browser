@@ -202,6 +202,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         // Attach encrypted login storage delegate to GeckoRuntime so login forms fetch/save
         // exclusively through our Keystore-backed vault.
         runtime.autocompleteStorageDelegate = autocompleteDelegate
+        // Register live Gecko cookie bridge so DownloadForegroundService can re-fetch cookies
+        // on resume (e.g. from notification actions) without storing cookies on disk.
+        DownloadForegroundService.registerCookieBridge { url ->
+            tabManager.queryCookiesForUrl(url, isPrivate = false)
+        }
         extensionManager = ExtensionManager(
             runtime = runtime,
             scope = viewModelScope,

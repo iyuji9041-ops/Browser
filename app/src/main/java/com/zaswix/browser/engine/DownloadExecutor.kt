@@ -304,6 +304,8 @@ object DownloadExecutor {
                     val conn = (java.net.URL(imageUrl).openConnection() as java.net.HttpURLConnection).apply {
                         connectTimeout = 15_000
                         readTimeout = 20_000
+                        // Disable transparent gzip so Content-Length reflects raw transfer bytes.
+                        setRequestProperty("Accept-Encoding", "identity")
                         if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
                         if (referer.isNotBlank()) setRequestProperty("Referer", referer)
                     }

@@ -2,6 +2,7 @@ package com.zaswix.browser.data
 
 import android.content.Context
 import androidx.core.util.AtomicFile
+import com.zaswix.browser.engine.DownloadForegroundService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,6 +41,9 @@ data class DownloadRecord(
     val tempFilePath: String = "",
     val userAgent: String = "",
     val referer: String = "",
+    // Validators from initial response so resume sends If-Range and restarts if the file changed.
+    val etag: String = "",
+    val lastModified: String = "",
     val systemDownloadId: Long = -1L,
     val bytesDownloaded: Long = 0L,
     val totalBytes: Long = -1L,
@@ -53,8 +57,15 @@ data class DownloadRecord(
 /**
  * Zero-bloat local atomic file storage for browsing History and Download records.
  */
-class BrowserRepository(context: Context) {
-    private val filesDir = context.applicationContext.filesDir
+class BrowserRepository internal constructor(
+    private val filesDir: File,
+    private val isActiveDownload: (String) -> Boolean = { DownloadForegroundService.isDownloadActive(it) },
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+) {
+    constructor(context: Context) : this(
+        filesDir = context.applicationContext.filesDir,
+    )
+
     private val historyFile = AtomicFile(File(filesDir, "zaswix_history.json"))
     private val downloadsFile = AtomicFile(File(filesDir, "zaswix_downloads.json"))
 
@@ -66,10 +77,19 @@ class BrowserRepository(context: Context) {
     private val _downloads = MutableStateFlow<List<DownloadRecord>>(emptyList())
     val downloads: StateFlow<List<DownloadRecord>> = _downloads.asStateFlow()
 
+    private var lastDownloadsPersistMs: Long = 0L
+    private var downloadsDirty: Boolean = false
+
     suspend fun loadAll() = withContext(Dispatchers.IO) {
         mutex.withLock {
             _history.value = readHistoryLocked()
-            _downloads.value = readDownloadsLocked()
+            val (loadedDownloads, normalizedAny) = readDownloadsLocked()
+            _downloads.value = loadedDownloads
+            if (normalizedAny) {
+                writeDownloadsLocked(loadedDownloads)
+                lastDownloadsPersistMs = clockMs()
+                downloadsDirty = false
+            }
         }
     }
 
@@ -139,19 +159,53 @@ class BrowserRepository(context: Context) {
         }
     }
 
-    suspend fun upsertDownload(record: DownloadRecord) = withContext(Dispatchers.IO) {
+    suspend fun upsertDownload(
+        record: DownloadRecord,
+        persistImmediately: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
         // Defense-in-depth: private-tab downloads must remain ephemeral in memory and never hit disk history.
         if (record.isPrivate) return@withContext
         mutex.withLock {
             val current = _downloads.value
             val index = current.indexOfFirst { it.id == record.id }
+            val existing = if (index >= 0) current[index] else null
             val next = if (index >= 0) {
                 current.toMutableList().apply { set(index, record) }
             } else {
                 (listOf(record) + current).take(MAX_DOWNLOAD_ENTRIES)
             }
+            // Publish immediately to the in-memory StateFlow so UI progress remains smooth.
             _downloads.value = next
-            writeDownloadsLocked(next)
+
+            val now = clockMs()
+            val stateChanged = existing == null ||
+                existing.status != record.status ||
+                record.status != DownloadStatus.DOWNLOADING ||
+                existing.tempFilePath != record.tempFilePath ||
+                existing.etag != record.etag ||
+                existing.lastModified != record.lastModified ||
+                existing.totalBytes != record.totalBytes
+            // Throttle JSON writes during active byte streaming (at most once per 2s) unless
+            // lifecycle state changed or an explicit flush was requested.
+            if (persistImmediately || stateChanged || (now - lastDownloadsPersistMs >= DOWNLOAD_PERSIST_INTERVAL_MS)) {
+                writeDownloadsLocked(next)
+                lastDownloadsPersistMs = now
+                downloadsDirty = false
+            } else {
+                downloadsDirty = true
+            }
+        }
+    }
+
+    /**
+     * Flushes any pending throttled download progress updates to disk (used on pause, cancel, and onDestroy).
+     */
+    suspend fun flushDownloads() = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            if (!downloadsDirty) return@withLock
+            writeDownloadsLocked(_downloads.value)
+            lastDownloadsPersistMs = clockMs()
+            downloadsDirty = false
         }
     }
 
@@ -177,6 +231,8 @@ class BrowserRepository(context: Context) {
             mutable[index] = updated
             _downloads.value = mutable
             writeDownloadsLocked(mutable)
+            lastDownloadsPersistMs = clockMs()
+            downloadsDirty = false
         }
     }
 
@@ -185,6 +241,8 @@ class BrowserRepository(context: Context) {
             val next = _downloads.value.filterNot { it.id == id }
             _downloads.value = next
             writeDownloadsLocked(next)
+            lastDownloadsPersistMs = clockMs()
+            downloadsDirty = false
         }
     }
 
@@ -195,6 +253,8 @@ class BrowserRepository(context: Context) {
             }
             _downloads.value = activeOnly
             writeDownloadsLocked(activeOnly)
+            lastDownloadsPersistMs = clockMs()
+            downloadsDirty = false
         }
     }
 
@@ -231,13 +291,15 @@ class BrowserRepository(context: Context) {
         writeJsonArray(historyFile, array)
     }
 
-    private fun readDownloadsLocked(): List<DownloadRecord> {
-        val raw = readJsonArray(downloadsFile) ?: return emptyList()
-        return buildList {
+    private fun readDownloadsLocked(): Pair<List<DownloadRecord>, Boolean> {
+        val raw = readJsonArray(downloadsFile) ?: return emptyList<DownloadRecord>() to false
+        var normalizedAny = false
+        val records = buildList {
             for (i in 0 until raw.length()) {
                 val obj = raw.optJSONObject(i) ?: continue
                 val url = obj.optString("url")
                 if (url.isBlank()) continue
+                val id = obj.optString("id").ifBlank { UUID.randomUUID().toString() }
                 val statusName = obj.optString("status", DownloadStatus.COMPLETED.name)
                 val parsedStatus = runCatching { DownloadStatus.valueOf(statusName) }
                     .getOrDefault(DownloadStatus.FAILED)
@@ -245,16 +307,20 @@ class BrowserRepository(context: Context) {
                 val tempPath = obj.optString("tempFilePath")
                 val hasPartialFile = tempPath.isNotBlank() && File(tempPath).exists()
                 val bytesOnDisk = if (hasPartialFile) File(tempPath).length() else obj.optLong("bytesDownloaded", 0L)
-                // If the process was killed while an in-app download was running, surface it as PAUSED
-                // so the user can resume via HTTP Range from the bytes already on disk.
-                val normalizedStatus = if (parsedStatus == DownloadStatus.DOWNLOADING && systemId < 0L) {
-                    if (hasPartialFile) DownloadStatus.PAUSED else DownloadStatus.FAILED
+                // Any in-app record still marked DOWNLOADING on app start without an active job
+                // was interrupted by process death/crash and must be reset to PAUSED so it can resume.
+                val normalizedStatus = if (parsedStatus == DownloadStatus.DOWNLOADING &&
+                    systemId < 0L &&
+                    !isActiveDownload(id)
+                ) {
+                    normalizedAny = true
+                    DownloadStatus.PAUSED
                 } else {
                     parsedStatus
                 }
                 add(
                     DownloadRecord(
-                        id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
+                        id = id,
                         fileName = obj.optString("fileName").ifBlank { "download" },
                         url = url,
                         mimeType = obj.optString("mimeType", "application/octet-stream"),
@@ -262,6 +328,8 @@ class BrowserRepository(context: Context) {
                         tempFilePath = tempPath,
                         userAgent = obj.optString("userAgent"),
                         referer = obj.optString("referer"),
+                        etag = obj.optString("etag"),
+                        lastModified = obj.optString("lastModified"),
                         systemDownloadId = systemId,
                         bytesDownloaded = if (normalizedStatus == DownloadStatus.PAUSED && hasPartialFile) {
                             bytesOnDisk
@@ -276,6 +344,7 @@ class BrowserRepository(context: Context) {
                 )
             }
         }
+        return records to normalizedAny
     }
 
     private fun writeDownloadsLocked(items: List<DownloadRecord>) {
@@ -291,6 +360,8 @@ class BrowserRepository(context: Context) {
                     .put("tempFilePath", item.tempFilePath)
                     .put("userAgent", item.userAgent)
                     .put("referer", item.referer)
+                    .put("etag", item.etag)
+                    .put("lastModified", item.lastModified)
                     .put("systemDownloadId", item.systemDownloadId)
                     .put("bytesDownloaded", item.bytesDownloaded)
                     .put("totalBytes", item.totalBytes)
@@ -328,6 +399,7 @@ class BrowserRepository(context: Context) {
     companion object {
         private const val MAX_HISTORY_ENTRIES = 500
         private const val MAX_DOWNLOAD_ENTRIES = 100
+        private const val DOWNLOAD_PERSIST_INTERVAL_MS = 2_000L
 
         @Volatile
         private var sharedInstance: BrowserRepository? = null
