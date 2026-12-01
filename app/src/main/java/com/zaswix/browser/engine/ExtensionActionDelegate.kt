@@ -48,7 +48,7 @@ data class ActiveExtensionPopup(
  * and host interactive extension popups (e.g., uBlock Origin panel) in a live GeckoSession.
  */
 class ExtensionActionDelegate(
-    private val runtime: GeckoRuntime,
+    private val runtimeProvider: () -> GeckoRuntime,
     private val isActiveTabPrivate: () -> Boolean,
     private val onOpenNewTabFromPopup: (uri: String) -> GeckoResult<GeckoSession>,
     private val promptDelegate: BrowserPromptDelegate,
@@ -183,7 +183,7 @@ class ExtensionActionDelegate(
             }
         }
 
-        popupSession.open(runtime)
+        popupSession.open(runtimeProvider())
 
         val extensionName = extension.metaData.name?.takeIf { it.isNotBlank() } ?: extension.id
         val optionsUrl = extension.metaData.optionsPageUrl?.takeIf { it.isNotBlank() }

@@ -10,10 +10,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.fragment.app.FragmentActivity
 import com.zaswix.browser.engine.ExtensionUpdateWorker
@@ -56,6 +58,11 @@ class MainActivity : FragmentActivity() {
         }
 
         setContent {
+            LaunchedEffect(Unit) {
+                // Defer GeckoRuntime, saved logins, and history loading until after frame 1 renders.
+                withFrameNanos { }
+                viewModel.onFirstFrameRendered()
+            }
             ZaswixBrowserTheme {
                 var showLaunchSplash by rememberSaveable { mutableStateOf(!launchedFromExternalLink) }
 
@@ -82,6 +89,17 @@ class MainActivity : FragmentActivity() {
             viewModel.onAppBackgrounded()
         }
         super.onStop()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        viewModel.onTrimMemory(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        @Suppress("DEPRECATION")
+        viewModel.onTrimMemory(android.content.ComponentCallbacks2.TRIM_MEMORY_COMPLETE)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

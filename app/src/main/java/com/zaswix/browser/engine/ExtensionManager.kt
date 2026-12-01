@@ -101,12 +101,24 @@ data class ManagedExtension(
  * on all installed extensions, and supports direct AMO (.xpi) and local .xpi installation.
  */
 class ExtensionManager(
-    private val runtime: GeckoRuntime,
+    private val runtimeProvider: () -> GeckoRuntime,
     private val scope: CoroutineScope,
     val actionDelegate: ExtensionActionDelegate,
     private val onExtensionRequestedNewTab: (uri: String) -> GeckoResult<GeckoSession>,
     private val activeSessionProvider: () -> GeckoSession? = { null },
 ) : WebExtensionController.PromptDelegate, WebExtensionController.DebuggerDelegate {
+
+    @Volatile
+    private var initialized: Boolean = false
+
+    private val runtime: GeckoRuntime
+        get() {
+            val rt = runtimeProvider()
+            if (!initialized) {
+                initializeWithRuntime(rt)
+            }
+            return rt
+        }
 
     private val rawExtensions = MutableStateFlow<List<WebExtension>>(emptyList())
 
@@ -150,10 +162,18 @@ class ExtensionManager(
         }
     }
 
-    init {
-        runtime.webExtensionController.promptDelegate = this
+    fun initialize() {
+        if (!initialized) {
+            initializeWithRuntime(runtimeProvider())
+        }
+    }
+
+    private fun initializeWithRuntime(rt: GeckoRuntime) {
+        if (initialized) return
+        initialized = true
+        rt.webExtensionController.promptDelegate = this
         // DebuggerDelegate delivers onExtensionListUpdated whenever Gecko installs, removes, or updates add-ons.
-        runtime.webExtensionController.setDebuggerDelegate(this)
+        rt.webExtensionController.setDebuggerDelegate(this)
         activeManagerRef = WeakReference(this)
     }
 
@@ -525,10 +545,12 @@ class ExtensionManager(
         }
         dismissPendingPrompt()
         actionDelegate.closeActivePopup()
-        runtime.webExtensionController.promptDelegate = null
+        if (!initialized) return
+        val rt = runtimeProvider()
+        rt.webExtensionController.promptDelegate = null
         // setDebuggerDelegate requires a non-null parameter in GeckoView; attach a no-op stub on release
         // so this ExtensionManager instance is not retained after ViewModel clearance.
-        runtime.webExtensionController.setDebuggerDelegate(object : WebExtensionController.DebuggerDelegate {})
+        rt.webExtensionController.setDebuggerDelegate(object : WebExtensionController.DebuggerDelegate {})
     }
 
     private fun attachExtensionDelegates(

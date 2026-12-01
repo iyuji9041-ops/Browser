@@ -46,12 +46,16 @@ import com.zaswix.browser.engine.TabManager
 import com.zaswix.browser.engine.TabsState
 import com.zaswix.browser.media.MediaPlaybackService
 import com.zaswix.browser.model.SearchEngine
+import com.zaswix.browser.ZaswixApplication
+import com.zaswix.browser.MemoryTrimDispatcher
 import com.zaswix.browser.util.CrashLogManager
 import com.zaswix.browser.util.DefaultBrowserHelper
 import com.zaswix.browser.util.IncomingIntentHelper
 import com.zaswix.browser.util.WebAppShortcutHelper
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -65,6 +69,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.Autocomplete
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebResponse
@@ -118,7 +123,16 @@ data class BrowserUiState(
 class BrowserViewModel(application: Application) : AndroidViewModel(application) {
 
     private val appContext = application.applicationContext
-    private val runtime = GeckoRuntimeProvider.getOrCreate(appContext)
+    @Volatile
+    private var engineConfigured = false
+    @Volatile
+    private var firstFrameHandled = false
+    @Volatile
+    private var startupDataLoaded = false
+    private val startupDataMutex = Mutex()
+    private val runtimeProvider: () -> org.mozilla.geckoview.GeckoRuntime = {
+        ensureEngineConfigured()
+    }
     private val preferencesStore = BrowserPreferences(appContext)
     private val bookmarkRepository = BookmarkRepository(appContext)
     // Shared singleton ensures DownloadForegroundService updates stream directly into uiState.
@@ -173,7 +187,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val tabManager: TabManager = TabManager(
         appContext = appContext,
-        runtime = runtime,
+        runtimeProvider = runtimeProvider,
         repository = repository,
         scope = viewModelScope,
         promptDelegate = promptDelegate,
@@ -213,7 +227,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     )
 
     private val extensionActionDelegate: ExtensionActionDelegate = ExtensionActionDelegate(
-        runtime = runtime,
+        runtimeProvider = runtimeProvider,
         isActiveTabPrivate = { tabManager.state.value.activeTab?.isPrivate == true },
         onOpenNewTabFromPopup = { uri -> tabManager.openNewTabForExternalSession(uri) },
         promptDelegate = promptDelegate,
@@ -229,21 +243,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     )
 
     init {
-        // Attach encrypted login storage delegate to GeckoRuntime so login forms fetch/save
-        // exclusively through our Keystore-backed vault.
-        runtime.autocompleteStorageDelegate = autocompleteDelegate
-        // Register live Gecko cookie bridge so DownloadForegroundService can re-fetch cookies
-        // on resume (e.g. from notification actions) without storing cookies on disk.
-        DownloadForegroundService.registerCookieBridge { url ->
-            tabManager.queryCookiesForUrl(url, isPrivate = false)
-        }
         extensionManager = ExtensionManager(
-            runtime = runtime,
+            runtimeProvider = runtimeProvider,
             scope = viewModelScope,
             actionDelegate = extensionActionDelegate,
             onExtensionRequestedNewTab = { uri -> tabManager.openNewTabForExternalSession(uri) },
             activeSessionProvider = { tabManager.state.value.activeSession },
         )
+        MemoryTrimDispatcher.register { level ->
+            onTrimMemory(level)
+        }
     }
 
     private val activeModal = MutableStateFlow(ActiveModal.NONE)
@@ -389,21 +398,63 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         syncPreferencesWithRuntime()
-        viewModelScope.launch {
-            // Wipe any private download files left behind by a prior crash or forced process kill.
-            DownloadExecutor.clearPrivateDownloads(appContext)
-            passwordVault.loadAll()
-            bookmarkRepository.migrateLegacyIfNeeded()
-            repository.loadAll()
-            DownloadExecutor.syncSystemDownloads(appContext, repository)
-        }
-        viewModelScope.launch(Dispatchers.IO) {
-            _pendingCrashReport.value = CrashLogManager.readLatestCrashReport(appContext)
-        }
+    }
+
+    /**
+     * Runs once after the first UI frame commits (or on demand) so cold-start rendering isn't
+     * blocked by GeckoRuntime creation, vault decryption, or history parsing.
+     */
+    fun onFirstFrameRendered() {
+        if (firstFrameHandled) return
+        firstFrameHandled = true
+        ensureStartupDataLoadedAsync()
+        tabManager.warmEngine()
         tabManager.state.value.activeSession?.let { session ->
             extensionManager.attachDelegatesForSession(session)
         }
-        refreshInstalledExtensions()
+    }
+
+    private fun ensureEngineConfigured(): org.mozilla.geckoview.GeckoRuntime {
+        val rt = GeckoRuntimeProvider.getOrCreate(appContext)
+        if (!engineConfigured) {
+            engineConfigured = true
+            rt.autocompleteStorageDelegate = autocompleteDelegate
+            GeckoRuntimeProvider.updateHttpsOnly(appContext, preferencesFlow.value.httpsOnlyEnabled)
+            GeckoRuntimeProvider.updateDnsOverHttps(appContext, preferencesFlow.value.dohEnabled)
+            DownloadForegroundService.registerCookieBridge { url ->
+                tabManager.queryCookiesForUrl(url, isPrivate = false)
+            }
+            extensionManager.initialize()
+            refreshInstalledExtensions()
+        }
+        return rt
+    }
+
+    private fun ensureStartupDataLoadedAsync() {
+        if (startupDataLoaded) return
+        viewModelScope.launch {
+            startupDataMutex.withLock {
+                if (startupDataLoaded) return@withLock
+                // Wipe any private download files left behind by a prior crash or forced process kill.
+                DownloadExecutor.clearPrivateDownloads(appContext)
+                passwordVault.loadAll()
+                bookmarkRepository.migrateLegacyIfNeeded()
+                repository.loadAll()
+                DownloadExecutor.syncSystemDownloads(appContext, repository)
+                withContext(Dispatchers.IO) {
+                    _pendingCrashReport.value = CrashLogManager.readLatestCrashReport(appContext)
+                }
+                startupDataLoaded = true
+            }
+        }
+    }
+
+    fun onTrimMemory(level: Int) {
+        clearOmniboxSuggestions()
+        tabManager.trimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            mediaDetectionRepository.trimInactiveTabs(tabManager.state.value.activeTabId)
+        }
     }
 
     private fun syncPreferencesWithRuntime() {
@@ -1002,6 +1053,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun openModal(modal: ActiveModal) {
         activeModal.value = modal
+        ensureStartupDataLoadedAsync()
         if (modal == ActiveModal.SETTINGS || modal == ActiveModal.EXTENSIONS) {
             refreshDefaultBrowserStatus()
             refreshInstalledExtensions()

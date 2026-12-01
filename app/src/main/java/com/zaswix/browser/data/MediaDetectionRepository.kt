@@ -100,6 +100,11 @@ class MediaDetectionRepository(
         _playbackStartedTabs.update { it - tabId }
     }
 
+    fun trimInactiveTabs(activeTabId: String?) {
+        val staleTabs = _mediaByTab.value.keys.filter { it != activeTabId }
+        staleTabs.forEach { clearTab(it) }
+    }
+
     fun markPlaybackStarted(tabId: String) {
         _playbackStartedTabs.update { it + tabId }
     }

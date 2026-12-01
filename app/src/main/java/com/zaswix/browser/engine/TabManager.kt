@@ -1,5 +1,6 @@
 package com.zaswix.browser.engine
 
+import android.content.ComponentCallbacks2
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
@@ -53,6 +54,7 @@ data class BrowserTab(
     val isLoading: Boolean = false,
     val progress: Int = 0,
     val isSecure: Boolean = false,
+    val lastActiveAt: Long = System.currentTimeMillis(),
 ) {
     val isBlank: Boolean
         get() = url.isBlank() || url.equals(OmniboxInputParser.BLANK_URL, ignoreCase = true)
@@ -99,7 +101,7 @@ data class TabsState(
  */
 class TabManager(
     private val appContext: Context,
-    private val runtime: GeckoRuntime,
+    private val runtimeProvider: () -> GeckoRuntime,
     private val repository: BrowserRepository,
     private val scope: CoroutineScope,
     private val promptDelegate: BrowserPromptDelegate,
@@ -129,6 +131,10 @@ class TabManager(
     private val pendingCookieRequests = ConcurrentHashMap<String, (String) -> Unit>()
     private val cachedSessionUserAgents = ConcurrentHashMap<String, String>()
     private var darkReaderEnabled: Boolean = false
+    @Volatile
+    private var runtimeInitialized: Boolean = false
+    private val runtime: GeckoRuntime
+        get() = ensureRuntimeReady()
 
     // Tracks whether the most recent TARGET_WINDOW_NEW LoadRequest had a real user gesture so
     // unsolicited script popups reaching onNewSession can be blocked by default.
@@ -139,8 +145,8 @@ class TabManager(
     private var lastNewWindowGestureAtMs: Long = 0L
 
     init {
-        ensureBuiltInPageToolsExtension()
-        ensureBuiltInMediaExtension()
+        // Defer GeckoRuntime & WebExtension initialization until warmEngine() after first frame
+        // (or on-demand when an intent/navigation needs the engine immediately).
         restoreSavedTabsOrCreateDefault()
     }
 
@@ -149,14 +155,19 @@ class TabManager(
         // incoming intents so restored tabs are never clobbered by an initial external VIEW intent.
         val snapshot = tabStore.load()
         if (snapshot.tabs.isEmpty()) {
-            createNewTab(initialUrl = OmniboxInputParser.BLANK_URL, isPrivate = false)
+            val defaultTab = BrowserTab(isHibernated = true)
+            _state.value = TabsState(
+                tabs = listOf(defaultTab),
+                activeTabId = defaultTab.id,
+                activeSession = null,
+            )
             return
         }
         val activeId = snapshot.activeTabId ?: snapshot.tabs.first().id
         val activeTab = snapshot.tabs.first { it.id == activeId }
         val expandedGroups = expandGroupForTab(snapshot.groups, activeTab)
         val restoredTabs = snapshot.tabs.map { tab ->
-            if (tab.id == activeId) tab.copy(isHibernated = false) else tab.copy(isHibernated = true)
+            if (tab.id == activeId) tab.copy(isHibernated = activeTab.isBlank) else tab.copy(isHibernated = true)
         }
         _state.value = TabsState(
             tabs = restoredTabs,
@@ -164,11 +175,27 @@ class TabManager(
             activeTabId = activeId,
             activeSession = null,
         )
-        val session = openSessionForTab(activeTab, restoreFromState = true)
-        _state.update { it.copy(activeSession = session) }
         if (expandedGroups != snapshot.groups) {
             persistTabsAsync()
         }
+    }
+
+    fun warmEngine() {
+        ensureRuntimeReady()
+        val activeTab = _state.value.activeTab ?: return
+        if (!activeTab.isBlank && currentSession == null && activeTab.crashState == TabCrashState.NONE) {
+            ensureActiveSession(activeTab)
+        }
+    }
+
+    private fun ensureRuntimeReady(): GeckoRuntime {
+        val rt = runtimeProvider()
+        if (!runtimeInitialized) {
+            runtimeInitialized = true
+            ensureBuiltInPageToolsExtension(rt)
+            ensureBuiltInMediaExtension(rt)
+        }
+        return rt
     }
 
     private fun persistTabsAsync() {
@@ -182,8 +209,8 @@ class TabManager(
         }
     }
 
-    private fun ensureBuiltInPageToolsExtension() {
-        runtime.webExtensionController.ensureBuiltIn(
+    private fun ensureBuiltInPageToolsExtension(rt: GeckoRuntime) {
+        rt.webExtensionController.ensureBuiltIn(
             INTERNAL_READER_EXTENSION_URI,
             INTERNAL_READER_EXTENSION_ID,
         ).accept(
@@ -202,8 +229,8 @@ class TabManager(
         )
     }
 
-    private fun ensureBuiltInMediaExtension() {
-        runtime.webExtensionController.ensureBuiltIn(
+    private fun ensureBuiltInMediaExtension(rt: GeckoRuntime) {
+        rt.webExtensionController.ensureBuiltIn(
             INTERNAL_MEDIA_EXTENSION_URI,
             INTERNAL_MEDIA_EXTENSION_ID,
         ).accept(
@@ -460,7 +487,11 @@ class TabManager(
             stateNow.copy(
                 tabs = stateNow.tabs.map { tab ->
                     if (tab.id == tabId) {
-                        tab.copy(isHibernated = false, crashState = TabCrashState.NONE)
+                        tab.copy(
+                            isHibernated = false,
+                            crashState = TabCrashState.NONE,
+                            lastActiveAt = System.currentTimeMillis(),
+                        )
                     } else {
                         tab.copy(isHibernated = true, isLoading = false)
                     }
@@ -973,6 +1004,31 @@ class TabManager(
         activeMediaSessionDelegate?.pause()
     }
 
+    /**
+     * Releases heavy per-tab SessionState snapshots from least-recently-used background tabs
+     * under OS memory pressure while keeping the active tab alive.
+     */
+    fun trimMemory(level: Int) {
+        cachedSessionUserAgents.keys.filter { it != currentSessionTabId }.forEach {
+            cachedSessionUserAgents.remove(it)
+        }
+        val keepBackgroundCount = when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> 0
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> 2
+            else -> return
+        }
+        _state.update { current ->
+            val trimmed = evictLruSessionStates(
+                tabs = current.tabs,
+                activeTabId = current.activeTabId,
+                keepBackgroundCount = keepBackgroundCount,
+            )
+            if (trimmed === current.tabs) current else current.copy(tabs = trimmed)
+        }
+    }
+
     fun releaseActiveSession() {
         promptDelegate.dismissAll()
         permissionDelegate.rejectAllPending()
@@ -1427,6 +1483,45 @@ class TabManager(
                 }
             }
             return if (changed) updated else groups
+        }
+
+        internal fun selectRetainedBackgroundTabIds(
+            tabs: List<BrowserTab>,
+            activeTabId: String?,
+            keepBackgroundCount: Int,
+            requireNonNullState: Boolean = true,
+        ): Set<String> {
+            return tabs
+                .asSequence()
+                .filter { it.id != activeTabId && (!requireNonNullState || it.sessionState != null) }
+                .sortedByDescending { it.lastActiveAt }
+                .take(keepBackgroundCount.coerceAtLeast(0))
+                .map { it.id }
+                .toHashSet()
+        }
+
+        internal fun evictLruSessionStates(
+            tabs: List<BrowserTab>,
+            activeTabId: String?,
+            keepBackgroundCount: Int,
+        ): List<BrowserTab> {
+            val retainedBackgroundIds = selectRetainedBackgroundTabIds(
+                tabs = tabs,
+                activeTabId = activeTabId,
+                keepBackgroundCount = keepBackgroundCount,
+                requireNonNullState = true,
+            )
+
+            var changed = false
+            val updated = tabs.map { tab ->
+                if (tab.id != activeTabId && tab.sessionState != null && tab.id !in retainedBackgroundIds) {
+                    changed = true
+                    tab.copy(sessionState = null, isHibernated = true, isLoading = false)
+                } else {
+                    tab
+                }
+            }
+            return if (changed) updated else tabs
         }
     }
 }
