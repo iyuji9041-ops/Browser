@@ -630,6 +630,7 @@ fun BrowserScreen(
         ActiveModal.TAB_SWITCHER -> {
             TabSwitcherSheet(
                 tabs = uiState.tabsState.tabs,
+                groups = uiState.tabsState.groups,
                 activeTabId = uiState.tabsState.activeTabId,
                 onDismiss = { viewModel.dismissModal() },
                 onSelectTab = { viewModel.selectTab(it) },
@@ -637,6 +638,24 @@ fun BrowserScreen(
                 onNewTab = { viewModel.createNewTab(isPrivate = false) },
                 onNewIncognitoTab = { viewModel.createNewTab(isPrivate = true) },
                 onRequestShredData = { viewModel.openModal(ActiveModal.SHRED_CONFIRM) },
+                onCreateGroup = { name, color, initialTabId ->
+                    viewModel.createTabGroup(name, color, initialTabId)
+                },
+                onRenameGroup = { groupId, newName ->
+                    viewModel.renameTabGroup(groupId, newName)
+                },
+                onRecolorGroup = { groupId, newColor ->
+                    viewModel.recolorTabGroup(groupId, newColor)
+                },
+                onDeleteGroup = { groupId ->
+                    viewModel.deleteTabGroup(groupId)
+                },
+                onToggleGroupCollapsed = { groupId ->
+                    viewModel.toggleTabGroupCollapsed(groupId)
+                },
+                onMoveTabToGroup = { tabId, groupId ->
+                    viewModel.moveTabToGroup(tabId, groupId)
+                },
             )
         }
 

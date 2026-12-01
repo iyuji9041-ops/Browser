@@ -572,6 +572,30 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         tabManager.closeTab(tabId)
     }
 
+    fun createTabGroup(name: String, color: Long, initialTabId: String? = null) {
+        tabManager.createGroup(name = name, color = color, initialTabId = initialTabId)
+    }
+
+    fun renameTabGroup(groupId: String, newName: String) {
+        tabManager.renameGroup(groupId = groupId, newName = newName)
+    }
+
+    fun recolorTabGroup(groupId: String, newColor: Long) {
+        tabManager.recolorGroup(groupId = groupId, newColor = newColor)
+    }
+
+    fun deleteTabGroup(groupId: String) {
+        tabManager.deleteGroup(groupId)
+    }
+
+    fun toggleTabGroupCollapsed(groupId: String) {
+        tabManager.toggleGroupCollapsed(groupId)
+    }
+
+    fun moveTabToGroup(tabId: String, groupId: String?) {
+        tabManager.moveTabToGroup(tabId = tabId, groupId = groupId)
+    }
+
     fun closeActiveTab() {
         val activeId = tabManager.state.value.activeTabId ?: return
         tabManager.closeTab(activeId)

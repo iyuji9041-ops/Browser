@@ -7,6 +7,9 @@ import com.zaswix.browser.data.BrowserRepository
 import com.zaswix.browser.data.SitePermissionSetting
 import com.zaswix.browser.data.SiteSettings
 import com.zaswix.browser.data.SiteTrackingProtectionLevel
+import com.zaswix.browser.data.TabGroup
+import com.zaswix.browser.data.TabGroupColor
+import com.zaswix.browser.data.TabStore
 import com.zaswix.browser.model.OmniboxInputParser
 import com.zaswix.browser.model.SearchEngine
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +44,7 @@ data class BrowserTab(
     val isViewSource: Boolean = false,
     val isPrivate: Boolean = false,
     val isReadingMode: Boolean = false,
+    val groupId: String? = null,
     val sessionState: GeckoSession.SessionState? = null,
     val isHibernated: Boolean = false,
     val crashState: TabCrashState = TabCrashState.NONE,
@@ -63,6 +67,7 @@ data class FindInPageState(
 
 data class TabsState(
     val tabs: List<BrowserTab> = emptyList(),
+    val groups: List<TabGroup> = emptyList(),
     val activeTabId: String? = null,
     val activeSession: GeckoSession? = null,
     val findInPage: FindInPageState = FindInPageState(),
@@ -92,6 +97,7 @@ class TabManager(
     private val onLastPrivateTabClosed: () -> Unit = {},
     private val siteSettingsProvider: (urlOrHost: String) -> SiteSettings = { SiteSettings(host = it) },
 ) {
+    private val tabStore = TabStore(appContext)
     private val _state = MutableStateFlow(TabsState())
     val state: StateFlow<TabsState> = _state.asStateFlow()
 
@@ -114,7 +120,45 @@ class TabManager(
 
     init {
         ensureBuiltInPageToolsExtension()
-        createNewTab(initialUrl = OmniboxInputParser.BLANK_URL, isPrivate = false)
+        restoreSavedTabsOrCreateDefault()
+    }
+
+    private fun restoreSavedTabsOrCreateDefault() {
+        // Load persisted normal tabs & groups synchronously before MainActivity.onCreate processes
+        // incoming intents so restored tabs are never clobbered by an initial external VIEW intent.
+        val snapshot = tabStore.load()
+        if (snapshot.tabs.isEmpty()) {
+            createNewTab(initialUrl = OmniboxInputParser.BLANK_URL, isPrivate = false)
+            return
+        }
+        val activeId = snapshot.activeTabId ?: snapshot.tabs.first().id
+        val activeTab = snapshot.tabs.first { it.id == activeId }
+        val expandedGroups = expandGroupForTab(snapshot.groups, activeTab)
+        val restoredTabs = snapshot.tabs.map { tab ->
+            if (tab.id == activeId) tab.copy(isHibernated = false) else tab.copy(isHibernated = true)
+        }
+        _state.value = TabsState(
+            tabs = restoredTabs,
+            groups = expandedGroups,
+            activeTabId = activeId,
+            activeSession = null,
+        )
+        val session = openSessionForTab(activeTab, restoreFromState = true)
+        _state.update { it.copy(activeSession = session) }
+        if (expandedGroups != snapshot.groups) {
+            persistTabsAsync()
+        }
+    }
+
+    private fun persistTabsAsync() {
+        val snapshot = _state.value
+        scope.launch(Dispatchers.IO) {
+            tabStore.save(
+                tabs = snapshot.tabs,
+                groups = snapshot.groups,
+                activeTabId = snapshot.activeTabId,
+            )
+        }
     }
 
     private fun ensureBuiltInPageToolsExtension() {
@@ -251,6 +295,9 @@ class TabManager(
         if (!newTab.isBlank) {
             session.loadUri(newTab.url)
         }
+        if (!isPrivate) {
+            persistTabsAsync()
+        }
 
         return newTab.id
     }
@@ -338,6 +385,9 @@ class TabManager(
                 onSessionAttached(nextSession)
             }
         }
+        if (!activePrivate) {
+            persistTabsAsync()
+        }
 
         return GeckoResult.fromValue(nextSession)
     }
@@ -345,6 +395,14 @@ class TabManager(
     fun selectTab(tabId: String) {
         val currentState = _state.value
         if (currentState.activeTabId == tabId && currentSession != null) {
+            val currentTab = currentState.activeTab
+            if (currentTab != null) {
+                val expanded = expandGroupForTab(currentState.groups, currentTab)
+                if (expanded != currentState.groups) {
+                    _state.update { it.copy(groups = expanded) }
+                    persistTabsAsync()
+                }
+            }
             return
         }
         val targetTab = currentState.tabs.firstOrNull { it.id == tabId } ?: return
@@ -362,12 +420,123 @@ class TabManager(
                         tab.copy(isHibernated = true, isLoading = false)
                     }
                 },
+                // Automatically expand the target tab's collapsed group when it becomes active.
+                groups = expandGroupForTab(stateNow.groups, targetTab),
                 activeTabId = tabId,
                 activeSession = session,
                 findInPage = FindInPageState(),
                 isFullScreen = false,
             )
         }
+        persistTabsAsync()
+    }
+
+    fun createGroup(
+        name: String,
+        color: Long = TabGroupColor.BLUE.argbHex,
+        initialTabId: String? = null,
+    ): String? {
+        val current = _state.value
+        val targetTab = initialTabId?.let { id -> current.tabs.firstOrNull { it.id == id } }
+        // Private tabs must never be placed in normal tab groups or persisted alongside them.
+        if (targetTab != null && targetTab.isPrivate) {
+            return null
+        }
+
+        val group = TabGroup(
+            name = name.trim().ifEmpty { "Group" },
+            color = color,
+            collapsed = false,
+        )
+        _state.update { stateNow ->
+            val updatedTabs = if (targetTab != null) {
+                stateNow.tabs.map { tab ->
+                    if (tab.id == targetTab.id && !tab.isPrivate) tab.copy(groupId = group.id) else tab
+                }
+            } else {
+                stateNow.tabs
+            }
+            stateNow.copy(
+                tabs = updatedTabs,
+                groups = stateNow.groups + group,
+            )
+        }
+        persistTabsAsync()
+        return group.id
+    }
+
+    fun renameGroup(groupId: String, newName: String) {
+        val cleanName = newName.trim()
+        if (cleanName.isEmpty()) return
+        _state.update { stateNow ->
+            stateNow.copy(
+                groups = stateNow.groups.map { group ->
+                    if (group.id == groupId) group.copy(name = cleanName) else group
+                },
+            )
+        }
+        persistTabsAsync()
+    }
+
+    fun recolorGroup(groupId: String, newColor: Long) {
+        _state.update { stateNow ->
+            stateNow.copy(
+                groups = stateNow.groups.map { group ->
+                    if (group.id == groupId) group.copy(color = newColor) else group
+                },
+            )
+        }
+        persistTabsAsync()
+    }
+
+    fun deleteGroup(groupId: String) {
+        _state.update { stateNow ->
+            stateNow.copy(
+                // Keep all member tabs open and ungrouped when their group is deleted.
+                tabs = stateNow.tabs.map { tab ->
+                    if (tab.groupId == groupId) tab.copy(groupId = null) else tab
+                },
+                groups = stateNow.groups.filterNot { it.id == groupId },
+            )
+        }
+        persistTabsAsync()
+    }
+
+    fun toggleGroupCollapsed(groupId: String) {
+        _state.update { stateNow ->
+            stateNow.copy(
+                groups = stateNow.groups.map { group ->
+                    if (group.id == groupId) group.copy(collapsed = !group.collapsed) else group
+                },
+            )
+        }
+        persistTabsAsync()
+    }
+
+    fun moveTabToGroup(tabId: String, groupId: String?): Boolean {
+        val current = _state.value
+        val targetTab = current.tabs.firstOrNull { it.id == tabId } ?: return false
+        // Enforce invariant: private tabs cannot join normal tab groups.
+        if (targetTab.isPrivate && groupId != null) return false
+        if (groupId != null && current.groups.none { it.id == groupId }) return false
+
+        _state.update { stateNow ->
+            val updatedTabs = stateNow.tabs.map { tab ->
+                if (tab.id == tabId) tab.copy(groupId = groupId) else tab
+            }
+            val updatedTab = updatedTabs.firstOrNull { it.id == tabId }
+            val updatedGroups = if (tabId == stateNow.activeTabId) {
+                expandGroupForTab(stateNow.groups, updatedTab)
+            } else {
+                stateNow.groups
+            }
+            stateNow.copy(
+                tabs = updatedTabs,
+                groups = updatedGroups,
+            )
+        }
+        persistTabsAsync()
+        return true
     }
 
     fun closeTab(tabId: String) {
@@ -405,7 +574,7 @@ class TabManager(
             val nextIndex = closingIndex.coerceAtMost(remaining.lastIndex)
             val nextTab = remaining[nextIndex]
             val session = openSessionForTab(nextTab, restoreFromState = true)
-            _state.update {
+            _state.update { stateNow ->
                 TabsState(
                     tabs = remaining.map { tab ->
                         if (tab.id == nextTab.id) {
@@ -414,6 +583,7 @@ class TabManager(
                             tab.copy(isHibernated = true, isLoading = false)
                         }
                     },
+                    groups = expandGroupForTab(stateNow.groups, nextTab),
                     activeTabId = nextTab.id,
                     activeSession = session,
                     findInPage = FindInPageState(),
@@ -423,6 +593,7 @@ class TabManager(
         } else {
             _state.update { it.copy(tabs = remaining) }
         }
+        persistTabsAsync()
 
         if (closedLastPrivateTab) {
             // Wipe ephemeral private downloads once no private tabs remain open.
@@ -483,6 +654,9 @@ class TabManager(
             )
         }
         session.loadUri(url)
+        if (!activeTab.isPrivate) {
+            persistTabsAsync()
+        }
     }
 
     /**
@@ -626,6 +800,9 @@ class TabManager(
         if (!activeTab.isBlank) {
             session.reload()
         }
+        if (!activeTab.isPrivate) {
+            persistTabsAsync()
+        }
         return nextDesktopMode
     }
 
@@ -644,6 +821,9 @@ class TabManager(
             )
         }
         session.loadUri(targetUrl)
+        if (!activeTab.isPrivate) {
+            persistTabsAsync()
+        }
         return true
     }
 
@@ -709,12 +889,14 @@ class TabManager(
             _state.update {
                 TabsState(
                     tabs = emptyList(),
+                    groups = emptyList(),
                     activeTabId = null,
                     activeSession = null,
                     findInPage = FindInPageState(),
                     isFullScreen = false,
                 )
             }
+            tabStore.clear()
             // Shred closes every tab including private sessions, so wipe private downloads too.
             onLastPrivateTabClosed()
         }
@@ -747,6 +929,12 @@ class TabManager(
         promptDelegate.dismissAll()
         permissionDelegate.rejectAllPending()
         hibernateCurrentSession()
+        val snapshot = _state.value
+        tabStore.save(
+            tabs = snapshot.tabs,
+            groups = snapshot.groups,
+            activeTabId = snapshot.activeTabId,
+        )
     }
 
     private fun ensureActiveSession(tab: BrowserTab): GeckoSession {
@@ -899,6 +1087,7 @@ class TabManager(
                     scope.launch {
                         repository.updateLatestHistoryTitle(url = tabSnapshot.url, title = cleanTitle)
                     }
+                    persistTabsAsync()
                 }
             },
             onFullScreenChanged = { id, fullScreen ->
@@ -969,6 +1158,9 @@ class TabManager(
                         crashState = TabCrashState.NONE,
                         isSecure = OmniboxInputParser.isSecureUrl(nextUrl),
                     )
+                }
+                if (!isPrivateProvider()) {
+                    persistTabsAsync()
                 }
             }
 
@@ -1080,6 +1272,9 @@ class TabManager(
                 updateTab(tabId) { tab ->
                     tab.copy(sessionState = sessionState)
                 }
+                if (!isPrivateProvider()) {
+                    persistTabsAsync()
+                }
             }
         }
     }
@@ -1100,5 +1295,26 @@ class TabManager(
             "resource://android/assets/extensions/zaswix-reader/"
         private const val NATIVE_APP_NAME = "zaswix_page_tools"
         private const val COOKIE_BRIDGE_APP_NAME = "zaswix_cookies"
+
+        /**
+         * Ensures that whenever a tab belonging to a collapsed group becomes active,
+         * that group automatically expands so the active tab remains visible in the switcher.
+         */
+        internal fun expandGroupForTab(
+            groups: List<TabGroup>,
+            tab: BrowserTab?,
+        ): List<TabGroup> {
+            val targetGroupId = tab?.takeIf { !it.isPrivate }?.groupId ?: return groups
+            var changed = false
+            val updated = groups.map { group ->
+                if (group.id == targetGroupId && group.collapsed) {
+                    changed = true
+                    group.copy(collapsed = false)
+                } else {
+                    group
+                }
+            }
+            return if (changed) updated else groups
+        }
     }
 }
