@@ -168,10 +168,11 @@ class ExtensionManager(
         extension: WebExtension,
         permissions: Array<String>,
         origins: Array<String>,
+        dataCollectionPermissions: Array<String>,
     ): GeckoResult<WebExtension.PermissionPromptResponse> {
         dismissPendingPrompt()
         val result = GeckoResult<WebExtension.PermissionPromptResponse>()
-        val combinedPermissions = combinePermissions(permissions, origins)
+        val combinedPermissions = combinePermissions(permissions, origins + dataCollectionPermissions)
         _pendingPrompt.value = ExtensionPromptRequest.Install(
             extensionName = extension.metaData.name?.takeIf { it.isNotBlank() } ?: extension.id,
             version = extension.metaData.version.orEmpty(),
@@ -182,20 +183,18 @@ class ExtensionManager(
     }
 
     override fun onUpdatePrompt(
-        currentlyInstalled: WebExtension,
-        updatedExtension: WebExtension,
+        extension: WebExtension,
         newPermissions: Array<String>,
         newOrigins: Array<String>,
+        dataCollectionPermissions: Array<String>,
     ): GeckoResult<AllowOrDeny> {
         dismissPendingPrompt()
         val result = GeckoResult<AllowOrDeny>()
-        val combinedPermissions = combinePermissions(newPermissions, newOrigins)
+        val combinedPermissions = combinePermissions(newPermissions, newOrigins + dataCollectionPermissions)
         _pendingPrompt.value = ExtensionPromptRequest.Update(
-            extensionName = updatedExtension.metaData.name?.takeIf { it.isNotBlank() }
-                ?: currentlyInstalled.metaData.name?.takeIf { it.isNotBlank() }
-                ?: updatedExtension.id,
-            currentVersion = currentlyInstalled.metaData.version.orEmpty(),
-            newVersion = updatedExtension.metaData.version.orEmpty(),
+            extensionName = extension.metaData.name?.takeIf { it.isNotBlank() } ?: extension.id,
+            currentVersion = extension.metaData.version.orEmpty(),
+            newVersion = extension.metaData.version.orEmpty(),
             permissions = combinedPermissions,
             result = result,
         )
@@ -206,10 +205,11 @@ class ExtensionManager(
         extension: WebExtension,
         permissions: Array<String>,
         origins: Array<String>,
+        dataCollectionPermissions: Array<String>,
     ): GeckoResult<AllowOrDeny> {
         dismissPendingPrompt()
         val result = GeckoResult<AllowOrDeny>()
-        val combinedPermissions = combinePermissions(permissions, origins)
+        val combinedPermissions = combinePermissions(permissions, origins + dataCollectionPermissions)
         _pendingPrompt.value = ExtensionPromptRequest.OptionalPermissions(
             extensionName = extension.metaData.name?.takeIf { it.isNotBlank() } ?: extension.id,
             version = extension.metaData.version.orEmpty(),
@@ -226,7 +226,7 @@ class ExtensionManager(
             is ExtensionPromptRequest.Install -> {
                 // Keep private-browsing access OFF by default on install so extensions never silently
                 // observe Incognito tabs; users must explicitly opt in per extension in ExtensionsSheet.
-                current.result.complete(WebExtension.PermissionPromptResponse(allow, false))
+                current.result.complete(WebExtension.PermissionPromptResponse(allow, false, allow))
             }
             is ExtensionPromptRequest.Update -> {
                 current.result.complete(if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY)

@@ -64,10 +64,10 @@ class ExtensionUpdateWorker(
         // registered so updates with new permissions never silently auto-approve in the background.
         val temporaryPromptDelegate = object : WebExtensionController.PromptDelegate {
             override fun onUpdatePrompt(
-                currentlyInstalled: WebExtension,
-                updatedExtension: WebExtension,
+                extension: WebExtension,
                 newPermissions: Array<String>,
                 newOrigins: Array<String>,
+                dataCollectionPermissions: Array<String>,
             ): GeckoResult<AllowOrDeny> = GeckoResult.fromValue(AllowOrDeny.DENY)
         }
 
