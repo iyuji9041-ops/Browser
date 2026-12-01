@@ -316,6 +316,12 @@
     <string name="settings_media_button_desc">Show a floating download button when downloadable media is detected</string>
     <string name="settings_media_after_playback_title">Show only after playback starts</string>
     <string name="settings_media_after_playback_desc">Wait until video or audio starts playing before showing the button</string>
+    <string name="settings_media_autoplay_title">Autoplay</string>
+    <string name="settings_media_autoplay_allow_all">Allow all</string>
+    <string name="settings_media_autoplay_block_audible">Block audible</string>
+    <string name="settings_media_autoplay_block_all">Block all</string>
+    <string name="settings_media_background_playback_title">Background playback</string>
+    <string name="settings_media_background_playback_desc">Keep playing audio and video when Zaswix moves to the background</string>
 
     <!-- Password Manager & Autofill -->
     <string name="settings_section_passwords">Passwords &amp; Autofill</string>

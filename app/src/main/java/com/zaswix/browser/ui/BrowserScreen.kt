@@ -751,6 +751,8 @@ fun BrowserScreen(
                 onToggleDoh = { viewModel.setDohEnabled(it) },
                 onToggleMediaDownloadButton = { viewModel.setMediaDownloadButtonEnabled(it) },
                 onToggleMediaAfterPlayback = { viewModel.setMediaButtonAfterPlaybackOnly(it) },
+                onSelectAutoplayPolicy = { viewModel.setAutoplayPolicy(it) },
+                onToggleBackgroundPlayback = { viewModel.setBackgroundPlaybackEnabled(it) },
                 onOpenPasswords = { viewModel.openModal(ActiveModal.PASSWORDS) },
                 onBrowseAmo = { viewModel.openAmoStore() },
                 onInstallExtension = { launchXpiPicker() },

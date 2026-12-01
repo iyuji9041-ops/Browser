@@ -77,6 +77,13 @@ class MainActivity : FragmentActivity() {
         handleIncomingIntent(intent)
     }
 
+    override fun onStop() {
+        if (!isChangingConfigurations) {
+            viewModel.onAppBackgrounded()
+        }
+        super.onStop()
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
         viewModel.handleIncomingIntent(intent)
     }

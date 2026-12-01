@@ -88,6 +88,14 @@ class MediaPlaybackService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Stop media playback and tear down notification cleanly when the user swipes Zaswix from recents.
+        runCatching { activeGeckoMediaSession?.get()?.stop() }
+        activeGeckoMediaSession = null
+        stopPlaybackService()
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         isForegroundActive = false
         mediaSessionCompat.isActive = false

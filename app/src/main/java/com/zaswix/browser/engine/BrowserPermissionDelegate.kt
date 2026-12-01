@@ -3,6 +3,7 @@ package com.zaswix.browser.engine
 import android.content.Context
 import android.content.pm.PackageManager
 import androidx.core.content.ContextCompat
+import com.zaswix.browser.data.AutoplayPolicy
 import com.zaswix.browser.data.SitePermissionSetting
 import com.zaswix.browser.data.SiteSettings
 import com.zaswix.browser.model.OmniboxInputParser
@@ -60,6 +61,7 @@ sealed interface PendingSitePermissionDialog {
 class BrowserPermissionDelegate(
     private val appContext: Context,
     private val siteSettingsProvider: (urlOrHost: String) -> SiteSettings = { SiteSettings(host = it) },
+    private val autoplayPolicyProvider: () -> AutoplayPolicy = { AutoplayPolicy.BLOCK_AUDIBLE },
 ) : GeckoSession.PermissionDelegate {
 
     private val _pendingAndroidPermissions = MutableStateFlow<PendingAndroidPermissionsRequest?>(null)
@@ -100,6 +102,15 @@ class BrowserPermissionDelegate(
         session: GeckoSession,
         perm: ContentPermission,
     ): GeckoResult<Int> {
+        // Enforce user's global Autoplay policy without showing modal interruptions.
+        if (perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE ||
+            perm.permission == GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE
+        ) {
+            return GeckoResult.fromValue(
+                resolveAutoplayPermissionValue(autoplayPolicyProvider(), perm.permission),
+            )
+        }
+
         val host = OmniboxInputParser.extractDisplayHost(perm.uri).ifBlank { perm.uri }
         val kind = when (perm.permission) {
             GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> SitePermissionKind.LOCATION
@@ -231,6 +242,26 @@ class BrowserPermissionDelegate(
             }
             is PendingSitePermissionDialog.Media -> {
                 pending.callback.reject()
+            }
+        }
+    }
+
+    companion object {
+        internal fun resolveAutoplayPermissionValue(policy: AutoplayPolicy, permission: Int): Int {
+            return when (permission) {
+                GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_AUDIBLE ->
+                    if (policy == AutoplayPolicy.ALLOW_ALL) {
+                        ContentPermission.VALUE_ALLOW
+                    } else {
+                        ContentPermission.VALUE_DENY
+                    }
+                GeckoSession.PermissionDelegate.PERMISSION_AUTOPLAY_INAUDIBLE ->
+                    if (policy == AutoplayPolicy.BLOCK_ALL) {
+                        ContentPermission.VALUE_DENY
+                    } else {
+                        ContentPermission.VALUE_ALLOW
+                    }
+                else -> ContentPermission.VALUE_DENY
             }
         }
     }

@@ -72,7 +72,14 @@ class BrowserMediaSessionDelegate(
         }
     }
 
+    fun pause() {
+        if (isPlaying) {
+            runCatching { activeMediaSession?.pause() }
+        }
+    }
+
     fun release() {
+        runCatching { activeMediaSession?.stop() }
         activeMediaSession = null
         isPlaying = false
         MediaPlaybackService.stop(appContext)

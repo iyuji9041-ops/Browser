@@ -40,6 +40,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.zaswix.browser.R
+import com.zaswix.browser.data.AutoplayPolicy
 import com.zaswix.browser.data.PrivacyPreferences
 import com.zaswix.browser.engine.ManagedExtension
 import com.zaswix.browser.model.SearchEngine
@@ -59,6 +60,8 @@ fun SettingsSheet(
     onToggleDoh: (Boolean) -> Unit,
     onToggleMediaDownloadButton: (Boolean) -> Unit = {},
     onToggleMediaAfterPlayback: (Boolean) -> Unit = {},
+    onSelectAutoplayPolicy: (AutoplayPolicy) -> Unit = {},
+    onToggleBackgroundPlayback: (Boolean) -> Unit = {},
     onOpenPasswords: () -> Unit,
     onBrowseAmo: () -> Unit,
     onInstallExtension: () -> Unit,
@@ -343,6 +346,79 @@ fun SettingsSheet(
                             checked = preferences.mediaButtonAfterPlaybackOnly,
                             onCheckedChange = onToggleMediaAfterPlayback,
                             testTag = "settings_media_after_playback_switch",
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            thickness = 0.5.dp,
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_media_autoplay_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                val options = listOf(
+                                    AutoplayPolicy.ALLOW_ALL to R.string.settings_media_autoplay_allow_all,
+                                    AutoplayPolicy.BLOCK_AUDIBLE to R.string.settings_media_autoplay_block_audible,
+                                    AutoplayPolicy.BLOCK_ALL to R.string.settings_media_autoplay_block_all,
+                                )
+                                options.forEach { (policy, labelRes) ->
+                                    val selected = preferences.autoplayPolicy == policy
+                                    Surface(
+                                        onClick = { onSelectAutoplayPolicy(policy) },
+                                        shape = MaterialTheme.shapes.small,
+                                        color = if (selected) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHigh
+                                        },
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (selected) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.outlineVariant
+                                            },
+                                        ),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("settings_autoplay_${policy.id}"),
+                                    ) {
+                                        Text(
+                                            text = stringResource(labelRes),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            thickness = 0.5.dp,
+                        )
+                        PrivacySwitchRow(
+                            title = stringResource(R.string.settings_media_background_playback_title),
+                            subtitle = stringResource(R.string.settings_media_background_playback_desc),
+                            checked = preferences.backgroundPlaybackEnabled,
+                            onCheckedChange = onToggleBackgroundPlayback,
+                            testTag = "settings_media_background_playback_switch",
                         )
                     }
                 }

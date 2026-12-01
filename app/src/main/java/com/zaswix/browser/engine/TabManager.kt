@@ -972,6 +972,10 @@ class TabManager(
         return clearResult
     }
 
+    fun pauseActiveMedia() {
+        activeMediaSessionDelegate?.pause()
+    }
+
     fun releaseActiveSession() {
         promptDelegate.dismissAll()
         permissionDelegate.rejectAllPending()

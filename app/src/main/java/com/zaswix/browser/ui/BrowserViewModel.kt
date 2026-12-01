@@ -143,6 +143,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val permissionDelegate = BrowserPermissionDelegate(
         appContext = appContext,
         siteSettingsProvider = { urlOrHost -> preferencesFlow.value.siteSettingsFor(urlOrHost) },
+        autoplayPolicyProvider = { preferencesFlow.value.autoplayPolicy },
     )
 
     val activePrompt: StateFlow<ActivePromptRequest?> = promptDelegate.activePrompt
@@ -1042,6 +1043,24 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setMediaButtonAfterPlaybackOnly(enabled: Boolean) {
         viewModelScope.launch {
             preferencesStore.setMediaButtonAfterPlaybackOnly(enabled)
+        }
+    }
+
+    fun setAutoplayPolicy(policy: com.zaswix.browser.data.AutoplayPolicy) {
+        viewModelScope.launch {
+            preferencesStore.setAutoplayPolicy(policy)
+        }
+    }
+
+    fun setBackgroundPlaybackEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setBackgroundPlaybackEnabled(enabled)
+        }
+    }
+
+    fun onAppBackgrounded() {
+        if (!preferencesFlow.value.backgroundPlaybackEnabled) {
+            tabManager.pauseActiveMedia()
         }
     }
 

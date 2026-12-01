@@ -30,6 +30,19 @@ enum class SiteTrackingProtectionLevel {
     OFF,
 }
 
+enum class AutoplayPolicy(val id: String) {
+    ALLOW_ALL("allow_all"),
+    BLOCK_AUDIBLE("block_audible"),
+    BLOCK_ALL("block_all"),
+    ;
+
+    companion object {
+        fun fromId(raw: String?): AutoplayPolicy {
+            return entries.firstOrNull { it.id == raw } ?: BLOCK_AUDIBLE
+        }
+    }
+}
+
 data class SiteSettings(
     val host: String = "",
     val camera: SitePermissionSetting = SitePermissionSetting.ASK,
@@ -55,6 +68,8 @@ data class PrivacyPreferences(
     val mediaButtonAfterPlaybackOnly: Boolean = false,
     val mediaButtonSnapRight: Boolean = true,
     val mediaButtonVerticalFraction: Float = 0.72f,
+    val autoplayPolicy: AutoplayPolicy = AutoplayPolicy.BLOCK_AUDIBLE,
+    val backgroundPlaybackEnabled: Boolean = true,
     val siteSettingsByHost: Map<String, SiteSettings> = emptyMap(),
 ) {
     fun siteSettingsFor(urlOrHost: String): SiteSettings {
@@ -78,6 +93,8 @@ class BrowserPreferences(context: Context) {
         val MEDIA_BUTTON_AFTER_PLAYBACK = booleanPreferencesKey("media_button_after_playback_only")
         val MEDIA_BUTTON_SNAP_RIGHT = booleanPreferencesKey("media_button_snap_right")
         val MEDIA_BUTTON_Y_FRACTION = floatPreferencesKey("media_button_vertical_fraction")
+        val AUTOPLAY_POLICY = stringPreferencesKey("media_autoplay_policy")
+        val BACKGROUND_PLAYBACK = booleanPreferencesKey("media_background_playback")
         val SITE_SETTINGS_JSON = stringPreferencesKey("site_settings_json")
     }
 
@@ -93,6 +110,8 @@ class BrowserPreferences(context: Context) {
             mediaButtonAfterPlaybackOnly = prefs[Keys.MEDIA_BUTTON_AFTER_PLAYBACK] ?: false,
             mediaButtonSnapRight = prefs[Keys.MEDIA_BUTTON_SNAP_RIGHT] ?: true,
             mediaButtonVerticalFraction = (prefs[Keys.MEDIA_BUTTON_Y_FRACTION] ?: 0.72f).coerceIn(0.12f, 0.85f),
+            autoplayPolicy = AutoplayPolicy.fromId(prefs[Keys.AUTOPLAY_POLICY]),
+            backgroundPlaybackEnabled = prefs[Keys.BACKGROUND_PLAYBACK] ?: true,
             siteSettingsByHost = parseSiteSettingsMap(prefs[Keys.SITE_SETTINGS_JSON]),
         )
     }
@@ -130,6 +149,18 @@ class BrowserPreferences(context: Context) {
     suspend fun setPasswordSavingEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.PASSWORD_SAVING] = enabled
+        }
+    }
+
+    suspend fun setAutoplayPolicy(policy: AutoplayPolicy) {
+        dataStore.edit { prefs ->
+            prefs[Keys.AUTOPLAY_POLICY] = policy.id
+        }
+    }
+
+    suspend fun setBackgroundPlaybackEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.BACKGROUND_PLAYBACK] = enabled
         }
     }
 
