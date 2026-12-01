@@ -1,0 +1,1104 @@
+package com.zaswix.browser.engine
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import com.zaswix.browser.data.BrowserRepository
+import com.zaswix.browser.data.SitePermissionSetting
+import com.zaswix.browser.data.SiteSettings
+import com.zaswix.browser.data.SiteTrackingProtectionLevel
+import com.zaswix.browser.model.OmniboxInputParser
+import com.zaswix.browser.model.SearchEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.StorageController
+import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebResponse
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.resume
+
+data class BrowserTab(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String = "New Tab",
+    val url: String = OmniboxInputParser.BLANK_URL,
+    val isDesktopMode: Boolean = false,
+    val isViewSource: Boolean = false,
+    val isPrivate: Boolean = false,
+    val isReadingMode: Boolean = false,
+    val sessionState: GeckoSession.SessionState? = null,
+    val isHibernated: Boolean = false,
+    val crashState: TabCrashState = TabCrashState.NONE,
+    val canGoBack: Boolean = false,
+    val canGoForward: Boolean = false,
+    val isLoading: Boolean = false,
+    val progress: Int = 0,
+    val isSecure: Boolean = false,
+) {
+    val isBlank: Boolean
+        get() = url.isBlank() || url.equals(OmniboxInputParser.BLANK_URL, ignoreCase = true)
+}
+
+data class FindInPageState(
+    val isVisible: Boolean = false,
+    val query: String = "",
+    val currentMatch: Int = 0,
+    val totalMatches: Int = 0,
+)
+
+data class TabsState(
+    val tabs: List<BrowserTab> = emptyList(),
+    val activeTabId: String? = null,
+    val activeSession: GeckoSession? = null,
+    val findInPage: FindInPageState = FindInPageState(),
+    val isFullScreen: Boolean = false,
+) {
+    val activeTab: BrowserTab?
+        get() = tabs.firstOrNull { it.id == activeTabId }
+}
+
+/**
+ * Low-RAM multi-tab engine with strict single-session hibernation, native Incognito mode,
+ * built-in Dark Reader and Reading Mode messaging, Find in Page, AMO .xpi interception,
+ * WebExtension session delegate binding, and complete GeckoView compatibility delegates.
+ */
+class TabManager(
+    private val appContext: Context,
+    private val runtime: GeckoRuntime,
+    private val repository: BrowserRepository,
+    private val scope: CoroutineScope,
+    private val promptDelegate: BrowserPromptDelegate,
+    private val permissionDelegate: BrowserPermissionDelegate,
+    private val onContextMenuRequested: (ContextMenuRequest) -> Unit = {},
+    private val onDownloadRequested: (GeckoSession, WebResponse) -> Unit = { _, _ -> },
+    private val onAmoExtensionInstallRequested: (uri: String) -> Unit = {},
+    private val onSessionAttached: (GeckoSession) -> Unit = {},
+    private val onSessionDetached: (GeckoSession) -> Unit = {},
+    private val onLastPrivateTabClosed: () -> Unit = {},
+    private val siteSettingsProvider: (urlOrHost: String) -> SiteSettings = { SiteSettings(host = it) },
+) {
+    private val _state = MutableStateFlow(TabsState())
+    val state: StateFlow<TabsState> = _state.asStateFlow()
+
+    private var currentSession: GeckoSession? = null
+    private var currentSessionTabId: String? = null
+    private var activeMediaSessionDelegate: BrowserMediaSessionDelegate? = null
+    private var builtInPageToolsExtension: WebExtension? = null
+    private var activePageToolsPort: WebExtension.Port? = null
+    private var cookieBridgePort: WebExtension.Port? = null
+    private val pendingCookieRequests = ConcurrentHashMap<String, (String) -> Unit>()
+    private var darkReaderEnabled: Boolean = false
+
+    // Tracks whether the most recent TARGET_WINDOW_NEW LoadRequest had a real user gesture so
+    // unsolicited script popups reaching onNewSession can be blocked by default.
+    @Volatile
+    private var lastNewWindowGestureUri: String? = null
+
+    @Volatile
+    private var lastNewWindowGestureAtMs: Long = 0L
+
+    init {
+        ensureBuiltInPageToolsExtension()
+        createNewTab(initialUrl = OmniboxInputParser.BLANK_URL, isPrivate = false)
+    }
+
+    private fun ensureBuiltInPageToolsExtension() {
+        runtime.webExtensionController.ensureBuiltIn(
+            INTERNAL_READER_EXTENSION_URI,
+            INTERNAL_READER_EXTENSION_ID,
+        ).accept(
+            { extension ->
+                if (extension != null) {
+                    builtInPageToolsExtension = extension
+                    attachCookieBridgeMessageDelegate(extension)
+                    currentSession?.let { session ->
+                        attachPageToolsMessageDelegate(session, extension)
+                    }
+                }
+            },
+            {
+                // Built-in extension unavailable in non-asset test contexts
+            },
+        )
+    }
+
+    private fun attachCookieBridgeMessageDelegate(extension: WebExtension) {
+        extension.setMessageDelegate(
+            object : WebExtension.MessageDelegate {
+                override fun onConnect(port: WebExtension.Port) {
+                    cookieBridgePort = port
+                    port.setDelegate(object : WebExtension.PortDelegate {
+                        override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                            val json = message as? JSONObject ?: return
+                            val reqId = json.optString("requestId")
+                            if (reqId.isNotEmpty()) {
+                                val cookie = json.optString("cookie").orEmpty()
+                                pendingCookieRequests.remove(reqId)?.invoke(cookie)
+                            }
+                        }
+
+                        override fun onDisconnect(port: WebExtension.Port) {
+                            if (cookieBridgePort === port) {
+                                cookieBridgePort = null
+                            }
+                        }
+                    })
+                }
+            },
+            COOKIE_BRIDGE_APP_NAME,
+        )
+    }
+
+    suspend fun queryCookiesForUrl(url: String, isPrivate: Boolean): String? {
+        val port = cookieBridgePort ?: return null
+        return withTimeoutOrNull(450L) {
+            suspendCancellableCoroutine<String?> { continuation ->
+                val requestId = UUID.randomUUID().toString()
+                pendingCookieRequests[requestId] = { cookie ->
+                    if (continuation.isActive) {
+                        continuation.resume(cookie.takeIf { it.isNotBlank() })
+                    }
+                }
+                continuation.invokeOnCancellation {
+                    pendingCookieRequests.remove(requestId)
+                }
+                val payload = JSONObject()
+                    .put("type", "GET_COOKIES")
+                    .put("requestId", requestId)
+                    .put("url", url)
+                    .put("isPrivate", isPrivate)
+                runCatching {
+                    port.postMessage(payload)
+                }.onFailure {
+                    pendingCookieRequests.remove(requestId)
+                    if (continuation.isActive) {
+                        continuation.resume(null)
+                    }
+                }
+            }
+        }
+    }
+
+    fun setDarkReaderEnabled(enabled: Boolean) {
+        darkReaderEnabled = enabled
+        postPageToolsMessage(
+            JSONObject()
+                .put("type", "SET_DARK_READER")
+                .put("enabled", enabled),
+        )
+    }
+
+    fun toggleReadingMode(): Boolean {
+        val activeTab = _state.value.activeTab ?: return false
+        if (activeTab.isBlank || activeTab.isViewSource) return false
+        val nextReadingMode = !activeTab.isReadingMode
+        updateTab(activeTab.id) { it.copy(isReadingMode = nextReadingMode) }
+        postPageToolsMessage(
+            JSONObject()
+                .put("type", "SET_READER_MODE")
+                .put("enabled", nextReadingMode),
+        )
+        return true
+    }
+
+    fun createNewTab(
+        initialUrl: String = OmniboxInputParser.BLANK_URL,
+        isDesktopMode: Boolean = false,
+        isPrivate: Boolean = false,
+    ): String {
+        hibernateCurrentSession()
+
+        val newTab = BrowserTab(
+            title = if (isPrivate) "Incognito Tab" else "New Tab",
+            url = initialUrl,
+            isDesktopMode = isDesktopMode,
+            isViewSource = OmniboxInputParser.isViewSourceUrl(initialUrl),
+            isPrivate = isPrivate,
+            isReadingMode = false,
+            isHibernated = false,
+            crashState = TabCrashState.NONE,
+            isSecure = OmniboxInputParser.isSecureUrl(initialUrl),
+        )
+
+        val session = openSessionForTab(newTab, restoreFromState = false)
+
+        _state.update { current ->
+            val updatedExisting = current.tabs.map { it.copy(isHibernated = true, isLoading = false) }
+            current.copy(
+                tabs = updatedExisting + newTab,
+                activeTabId = newTab.id,
+                activeSession = session,
+                findInPage = FindInPageState(),
+                isFullScreen = false,
+            )
+        }
+
+        if (!newTab.isBlank) {
+            session.loadUri(newTab.url)
+        }
+
+        return newTab.id
+    }
+
+    /**
+     * Creates a new tab and returns an unopened GeckoSession wired with all delegates
+     * for NavigationDelegate.onNewSession, WebExtension.TabDelegate.onNewTab, and extension popups.
+     */
+    fun openNewTabForExternalSession(uri: String): GeckoResult<GeckoSession> {
+        val activeTab = _state.value.activeTab
+        val activeDesktop = activeTab?.isDesktopMode ?: false
+        val activePrivate = activeTab?.isPrivate ?: false
+
+        val previousSession = currentSession
+        val previousTabId = currentSessionTabId
+        closeCurrentSession(detachOnly = true)
+        if (previousTabId != null) {
+            updateTab(previousTabId) { tab ->
+                tab.copy(isHibernated = true, isLoading = false, progress = 0)
+            }
+        }
+        if (previousSession != null && previousSession.isOpen) {
+            Handler(Looper.getMainLooper()).post {
+                runCatching {
+                    if (previousSession.isOpen) {
+                        previousSession.close()
+                    }
+                }
+            }
+        }
+
+        val resolvedUri = uri.ifBlank { OmniboxInputParser.BLANK_URL }
+        val newTab = BrowserTab(
+            title = if (activePrivate) "Incognito Tab" else "New Tab",
+            url = resolvedUri,
+            isDesktopMode = activeDesktop,
+            isViewSource = OmniboxInputParser.isViewSourceUrl(resolvedUri),
+            isPrivate = activePrivate,
+            isReadingMode = false,
+            isHibernated = false,
+            crashState = TabCrashState.NONE,
+            isSecure = OmniboxInputParser.isSecureUrl(resolvedUri),
+        )
+
+        val settings = GeckoSessionSettings.Builder()
+            .usePrivateMode(activePrivate)
+            .useTrackingProtection(true)
+            .userAgentMode(
+                if (activeDesktop) {
+                    GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                } else {
+                    GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+                },
+            )
+            .viewportMode(
+                if (activeDesktop) {
+                    GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                } else {
+                    GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+                },
+            )
+            .build()
+
+        val nextSession = GeckoSession(settings)
+        attachAllDelegates(nextSession, newTab.id)
+        builtInPageToolsExtension?.let { ext ->
+            attachPageToolsMessageDelegate(nextSession, ext)
+        }
+        currentSession = nextSession
+        currentSessionTabId = newTab.id
+
+        _state.update { current ->
+            current.copy(
+                tabs = current.tabs.map { it.copy(isHibernated = true, isLoading = false) } + newTab,
+                activeTabId = newTab.id,
+                activeSession = nextSession,
+                findInPage = FindInPageState(),
+                isFullScreen = false,
+            )
+        }
+
+        // Bind session-level extension action delegates right after Gecko opens the returned session
+        Handler(Looper.getMainLooper()).post {
+            if (currentSession === nextSession && nextSession.isOpen) {
+                onSessionAttached(nextSession)
+            }
+        }
+
+        return GeckoResult.fromValue(nextSession)
+    }
+
+    fun selectTab(tabId: String) {
+        val currentState = _state.value
+        if (currentState.activeTabId == tabId && currentSession != null) {
+            return
+        }
+        val targetTab = currentState.tabs.firstOrNull { it.id == tabId } ?: return
+
+        hibernateCurrentSession()
+
+        val session = openSessionForTab(targetTab, restoreFromState = true)
+
+        _state.update { stateNow ->
+            stateNow.copy(
+                tabs = stateNow.tabs.map { tab ->
+                    if (tab.id == tabId) {
+                        tab.copy(isHibernated = false, crashState = TabCrashState.NONE)
+                    } else {
+                        tab.copy(isHibernated = true, isLoading = false)
+                    }
+                },
+                activeTabId = tabId,
+                activeSession = session,
+                findInPage = FindInPageState(),
+                isFullScreen = false,
+            )
+        }
+    }
+
+    fun closeTab(tabId: String) {
+        val currentState = _state.value
+        val closingIndex = currentState.tabs.indexOfFirst { it.id == tabId }
+        if (closingIndex == -1) return
+
+        val remaining = currentState.tabs.filterNot { it.id == tabId }
+        val wasActive = currentState.activeTabId == tabId
+        val closedLastPrivateTab = currentState.tabs.any { it.isPrivate } && remaining.none { it.isPrivate }
+
+        if (wasActive) {
+            closeCurrentSession(detachOnly = false)
+        }
+
+        if (remaining.isEmpty()) {
+            _state.update {
+                it.copy(
+                    tabs = emptyList(),
+                    activeTabId = null,
+                    activeSession = null,
+                    findInPage = FindInPageState(),
+                    isFullScreen = false,
+                )
+            }
+            if (closedLastPrivateTab) {
+                // Wipe ephemeral private downloads once no private tabs remain open.
+                onLastPrivateTabClosed()
+            }
+            createNewTab(initialUrl = OmniboxInputParser.BLANK_URL, isPrivate = false)
+            return
+        }
+
+        if (wasActive) {
+            val nextIndex = closingIndex.coerceAtMost(remaining.lastIndex)
+            val nextTab = remaining[nextIndex]
+            val session = openSessionForTab(nextTab, restoreFromState = true)
+            _state.update {
+                TabsState(
+                    tabs = remaining.map { tab ->
+                        if (tab.id == nextTab.id) {
+                            tab.copy(isHibernated = false, crashState = TabCrashState.NONE)
+                        } else {
+                            tab.copy(isHibernated = true, isLoading = false)
+                        }
+                    },
+                    activeTabId = nextTab.id,
+                    activeSession = session,
+                    findInPage = FindInPageState(),
+                    isFullScreen = false,
+                )
+            }
+        } else {
+            _state.update { it.copy(tabs = remaining) }
+        }
+
+        if (closedLastPrivateTab) {
+            // Wipe ephemeral private downloads once no private tabs remain open.
+            onLastPrivateTabClosed()
+        }
+    }
+
+    fun recoverCrashedTab() {
+        val activeTab = _state.value.activeTab ?: return
+        val existingSession = currentSession
+        updateTab(activeTab.id) {
+            it.copy(
+                crashState = TabCrashState.NONE,
+                isLoading = !it.isBlank,
+                progress = if (it.isBlank) 0 else 15,
+            )
+        }
+
+        if (existingSession != null && existingSession.isOpen) {
+            existingSession.reload()
+        } else {
+            closeCurrentSession(detachOnly = false)
+            val freshSession = openSessionForTab(activeTab, restoreFromState = true)
+            _state.update { it.copy(activeSession = freshSession) }
+            if (activeTab.sessionState == null && !activeTab.isBlank) {
+                freshSession.loadUri(activeTab.url)
+            } else {
+                freshSession.reload()
+            }
+        }
+    }
+
+    fun exitFullScreen() {
+        currentSession?.exitFullScreen()
+        _state.update { it.copy(isFullScreen = false) }
+    }
+
+    fun loadInput(rawInput: String, searchEngine: SearchEngine) {
+        val resolvedUrl = OmniboxInputParser.resolveInput(rawInput, searchEngine)
+        loadUrl(resolvedUrl)
+    }
+
+    fun loadUrl(url: String) {
+        val activeTab = _state.value.activeTab ?: return
+        val session = ensureActiveSession(activeTab)
+        val isSource = OmniboxInputParser.isViewSourceUrl(url)
+        clearFindInPage()
+        applySiteSettingsToSession(session, activeTab.id, url)
+        updateTab(activeTab.id) { tab ->
+            tab.copy(
+                url = url,
+                isViewSource = isSource,
+                isReadingMode = false,
+                crashState = TabCrashState.NONE,
+                isSecure = OmniboxInputParser.isSecureUrl(url),
+                isLoading = !url.equals(OmniboxInputParser.BLANK_URL, ignoreCase = true),
+                progress = if (url.equals(OmniboxInputParser.BLANK_URL, ignoreCase = true)) 0 else 10,
+            )
+        }
+        session.loadUri(url)
+    }
+
+    /**
+     * Immediately applies updated per-site settings (JavaScript, Tracking Protection, Desktop mode)
+     * to the active GeckoSession and reloads the page when requested so changes take effect right away.
+     */
+    fun applySiteSettingsForActiveTab(settings: SiteSettings, reload: Boolean) {
+        val activeTab = _state.value.activeTab ?: return
+        val session = currentSession ?: return
+        applyResolvedSiteSettings(session, activeTab.id, settings)
+        if (reload && !activeTab.isBlank) {
+            session.reload()
+        }
+    }
+
+    /**
+     * Clears cookies, caches, and site storage exclusively for [host] via GeckoView StorageController.
+     */
+    suspend fun clearSiteDataForHost(host: String): Result<Unit> {
+        val cleanHost = host.trim()
+        if (cleanHost.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Empty host"))
+        }
+        return suspendCancellableCoroutine { continuation ->
+            runtime.storageController.clearDataFromHost(cleanHost, StorageController.ClearFlags.ALL)
+                .accept(
+                    {
+                        if (continuation.isActive) {
+                            continuation.resume(Result.success(Unit))
+                        }
+                    },
+                    { error ->
+                        if (continuation.isActive) {
+                            continuation.resume(
+                                Result.failure(error ?: IllegalStateException("Site data clear failed")),
+                            )
+                        }
+                    },
+                )
+        }
+    }
+
+    private fun applySiteSettingsToSession(
+        session: GeckoSession,
+        tabId: String,
+        url: String,
+    ) {
+        if (url.isBlank() || url.equals(OmniboxInputParser.BLANK_URL, ignoreCase = true)) return
+        val settings = siteSettingsProvider(url)
+        applyResolvedSiteSettings(session, tabId, settings)
+    }
+
+    private fun applyResolvedSiteSettings(
+        session: GeckoSession,
+        tabId: String,
+        siteSettings: SiteSettings,
+    ) {
+        session.settings.allowJavascript = siteSettings.javascriptEnabled
+        session.settings.useTrackingProtection =
+            siteSettings.trackingProtection != SiteTrackingProtectionLevel.OFF
+        if (siteSettings.trackingProtection != SiteTrackingProtectionLevel.OFF) {
+            val etpLevel = if (siteSettings.trackingProtection == SiteTrackingProtectionLevel.STANDARD) {
+                ContentBlocking.EtpLevel.DEFAULT
+            } else {
+                ContentBlocking.EtpLevel.STRICT
+            }
+            runtime.settings.contentBlocking.setEnhancedTrackingProtectionLevel(etpLevel)
+        }
+        val desktopOverride = siteSettings.desktopMode
+        if (desktopOverride != null) {
+            session.settings.userAgentMode = if (desktopOverride) {
+                GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+            } else {
+                GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            }
+            session.settings.viewportMode = if (desktopOverride) {
+                GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+            } else {
+                GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+            }
+            updateTab(tabId) { it.copy(isDesktopMode = desktopOverride) }
+        }
+    }
+
+    fun goBack(): Boolean {
+        val activeTab = _state.value.activeTab ?: return false
+        val session = currentSession ?: return false
+        return if (activeTab.canGoBack) {
+            session.goBack()
+            true
+        } else {
+            false
+        }
+    }
+
+    fun goForward(): Boolean {
+        val activeTab = _state.value.activeTab ?: return false
+        val session = currentSession ?: return false
+        return if (activeTab.canGoForward) {
+            session.goForward()
+            true
+        } else {
+            false
+        }
+    }
+
+    fun reloadOrStop() {
+        val activeTab = _state.value.activeTab ?: return
+        if (activeTab.crashState != TabCrashState.NONE) {
+            recoverCrashedTab()
+            return
+        }
+        val session = currentSession ?: return
+        if (activeTab.isBlank) return
+        if (activeTab.isLoading) {
+            session.stop()
+            updateTab(activeTab.id) { it.copy(isLoading = false, progress = 0) }
+        } else {
+            session.reload()
+        }
+    }
+
+    fun toggleDesktopMode(): Boolean {
+        val activeTab = _state.value.activeTab ?: return false
+        val session = ensureActiveSession(activeTab)
+        val nextDesktopMode = !activeTab.isDesktopMode
+
+        session.settings.userAgentMode = if (nextDesktopMode) {
+            GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+        } else {
+            GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+        }
+        session.settings.viewportMode = if (nextDesktopMode) {
+            GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+        } else {
+            GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+        }
+
+        updateTab(activeTab.id) { it.copy(isDesktopMode = nextDesktopMode) }
+
+        if (!activeTab.isBlank) {
+            session.reload()
+        }
+        return nextDesktopMode
+    }
+
+    fun toggleViewSource(): Boolean {
+        val activeTab = _state.value.activeTab ?: return false
+        val toggled = OmniboxInputParser.toggleViewSourceUrl(activeTab.url) ?: return false
+        val (targetUrl, isNowSource) = toggled
+        val session = ensureActiveSession(activeTab)
+
+        updateTab(activeTab.id) {
+            it.copy(
+                url = targetUrl,
+                isViewSource = isNowSource,
+                isReadingMode = false,
+                isSecure = OmniboxInputParser.isSecureUrl(targetUrl),
+            )
+        }
+        session.loadUri(targetUrl)
+        return true
+    }
+
+    fun openFindInPage(): Boolean {
+        val activeTab = _state.value.activeTab ?: return false
+        if (activeTab.isBlank) return false
+        currentSession?.finder?.displayFlags = GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL
+        _state.update { it.copy(findInPage = it.findInPage.copy(isVisible = true)) }
+        return true
+    }
+
+    fun findInPage(query: String, backwards: Boolean = false) {
+        val session = currentSession ?: return
+        _state.update {
+            it.copy(findInPage = it.findInPage.copy(isVisible = true, query = query))
+        }
+        if (query.isEmpty()) {
+            session.finder.clear()
+            _state.update {
+                it.copy(findInPage = it.findInPage.copy(currentMatch = 0, totalMatches = 0))
+            }
+            return
+        }
+        session.finder.displayFlags = GeckoSession.FINDER_DISPLAY_HIGHLIGHT_ALL
+        val flags = if (backwards) GeckoSession.FINDER_FIND_BACKWARDS else 0
+        session.finder.find(query, flags).accept(
+            { result ->
+                _state.update { current ->
+                    current.copy(
+                        findInPage = current.findInPage.copy(
+                            currentMatch = result?.current ?: 0,
+                            totalMatches = result?.total ?: 0,
+                        ),
+                    )
+                }
+            },
+            {
+                _state.update { current ->
+                    current.copy(
+                        findInPage = current.findInPage.copy(currentMatch = 0, totalMatches = 0),
+                    )
+                }
+            },
+        )
+    }
+
+    fun findNextMatch(backwards: Boolean) {
+        val currentQuery = _state.value.findInPage.query
+        if (currentQuery.isEmpty()) return
+        findInPage(currentQuery, backwards = backwards)
+    }
+
+    fun clearFindInPage() {
+        runCatching { currentSession?.finder?.clear() }
+        _state.update { it.copy(findInPage = FindInPageState()) }
+    }
+
+    suspend fun shredAllData(): Result<Unit> {
+        withContext(Dispatchers.Main.immediate) {
+            promptDelegate.dismissAll()
+            permissionDelegate.rejectAllPending()
+            closeCurrentSession(detachOnly = false)
+            _state.update {
+                TabsState(
+                    tabs = emptyList(),
+                    activeTabId = null,
+                    activeSession = null,
+                    findInPage = FindInPageState(),
+                    isFullScreen = false,
+                )
+            }
+            // Shred closes every tab including private sessions, so wipe private downloads too.
+            onLastPrivateTabClosed()
+        }
+
+        val clearResult = suspendCancellableCoroutine<Result<Unit>> { continuation ->
+            val clearFlags = StorageController.ClearFlags.ALL
+            runtime.storageController.clearData(clearFlags).accept(
+                {
+                    if (continuation.isActive) {
+                        continuation.resume(Result.success(Unit))
+                    }
+                },
+                { error ->
+                    if (continuation.isActive) {
+                        continuation.resume(
+                            Result.failure(error ?: IllegalStateException("Storage clear failed")),
+                        )
+                    }
+                },
+            )
+        }
+
+        withContext(Dispatchers.Main.immediate) {
+            createNewTab(initialUrl = OmniboxInputParser.BLANK_URL, isPrivate = false)
+        }
+        return clearResult
+    }
+
+    fun releaseActiveSession() {
+        promptDelegate.dismissAll()
+        permissionDelegate.rejectAllPending()
+        hibernateCurrentSession()
+    }
+
+    private fun ensureActiveSession(tab: BrowserTab): GeckoSession {
+        val existing = currentSession
+        if (existing != null && currentSessionTabId == tab.id && existing.isOpen) {
+            return existing
+        }
+        val opened = openSessionForTab(tab, restoreFromState = true)
+        _state.update { it.copy(activeSession = opened) }
+        return opened
+    }
+
+    private fun hibernateCurrentSession() {
+        val tabId = currentSessionTabId
+        closeCurrentSession(detachOnly = false)
+        if (tabId != null) {
+            updateTab(tabId) { tab ->
+                tab.copy(isHibernated = true, isLoading = false, progress = 0)
+            }
+        }
+    }
+
+    private fun closeCurrentSession(detachOnly: Boolean) {
+        val session = currentSession ?: return
+        activePageToolsPort = null
+        activeMediaSessionDelegate?.release()
+        activeMediaSessionDelegate = null
+        onSessionDetached(session)
+
+        session.navigationDelegate = null
+        session.progressDelegate = null
+        session.contentDelegate = null
+        session.promptDelegate = null
+        session.permissionDelegate = null
+        session.mediaSessionDelegate = null
+        session.historyDelegate = null
+
+        if (!detachOnly && session.isOpen) {
+            session.close()
+        }
+        currentSession = null
+        currentSessionTabId = null
+        _state.update { it.copy(activeSession = null, isFullScreen = false) }
+    }
+
+    private fun openSessionForTab(tab: BrowserTab, restoreFromState: Boolean): GeckoSession {
+        val siteSettings = if (!tab.isBlank) siteSettingsProvider(tab.url) else SiteSettings()
+        val effectiveDesktop = siteSettings.desktopMode ?: tab.isDesktopMode
+        val settings = GeckoSessionSettings.Builder()
+            .usePrivateMode(tab.isPrivate)
+            .useTrackingProtection(siteSettings.trackingProtection != SiteTrackingProtectionLevel.OFF)
+            .allowJavascript(siteSettings.javascriptEnabled)
+            .userAgentMode(
+                if (effectiveDesktop) {
+                    GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
+                } else {
+                    GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+                },
+            )
+            .viewportMode(
+                if (effectiveDesktop) {
+                    GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                } else {
+                    GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+                },
+            )
+            .build()
+
+        val session = GeckoSession(settings)
+        attachAllDelegates(session, tab.id)
+        builtInPageToolsExtension?.let { ext ->
+            attachPageToolsMessageDelegate(session, ext)
+        }
+        session.open(runtime)
+        currentSession = session
+        currentSessionTabId = tab.id
+        onSessionAttached(session)
+
+        if (restoreFromState) {
+            val savedState = tab.sessionState
+            if (savedState != null) {
+                session.restoreState(savedState)
+            } else if (!tab.isBlank) {
+                session.loadUri(tab.url)
+            }
+        }
+        return session
+    }
+
+    private fun attachPageToolsMessageDelegate(
+        session: GeckoSession,
+        extension: WebExtension,
+    ) {
+        session.webExtensionController.setMessageDelegate(
+            extension,
+            object : WebExtension.MessageDelegate {
+                override fun onConnect(port: WebExtension.Port) {
+                    activePageToolsPort = port
+                    port.setDelegate(object : WebExtension.PortDelegate {
+                        override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                            syncCurrentPageToolsState(port)
+                        }
+
+                        override fun onDisconnect(port: WebExtension.Port) {
+                            if (activePageToolsPort === port) {
+                                activePageToolsPort = null
+                            }
+                        }
+                    })
+                    syncCurrentPageToolsState(port)
+                }
+            },
+            NATIVE_APP_NAME,
+        )
+    }
+
+    private fun syncCurrentPageToolsState(port: WebExtension.Port) {
+        val activeTab = _state.value.activeTab
+        val payload = JSONObject()
+            .put("type", "APPLY_STATE")
+            .put("darkReader", darkReaderEnabled)
+            .put("readingMode", activeTab?.isReadingMode == true)
+        runCatching { port.postMessage(payload) }
+    }
+
+    private fun postPageToolsMessage(payload: JSONObject) {
+        val port = activePageToolsPort ?: return
+        runCatching { port.postMessage(payload) }
+    }
+
+    private fun attachAllDelegates(session: GeckoSession, tabId: String) {
+        val isPrivateProvider = {
+            _state.value.tabs.firstOrNull { it.id == tabId }?.isPrivate == true
+        }
+        val titleProvider = {
+            _state.value.tabs.firstOrNull { it.id == tabId }?.title.orEmpty()
+        }
+
+        // 1. Prompt & Permission Delegates
+        session.promptDelegate = promptDelegate
+        session.permissionDelegate = permissionDelegate
+
+        // 2. Content Delegate (Titles, Fullscreen, ContextMenu, Crash/Kill, Downloads + AMO .xpi guard)
+        session.contentDelegate = BrowserContentDelegate(
+            tabId = tabId,
+            onTitleUpdated = { id, cleanTitle ->
+                val tabSnapshot = _state.value.tabs.firstOrNull { it.id == id }
+                updateTab(id) { tab -> tab.copy(title = cleanTitle) }
+                if (tabSnapshot != null && !tabSnapshot.isPrivate && !tabSnapshot.isBlank) {
+                    scope.launch {
+                        repository.updateLatestHistoryTitle(url = tabSnapshot.url, title = cleanTitle)
+                    }
+                }
+            },
+            onFullScreenChanged = { id, fullScreen ->
+                if (_state.value.activeTabId == id) {
+                    _state.update { it.copy(isFullScreen = fullScreen) }
+                }
+            },
+            onContextMenuRequested = onContextMenuRequested,
+            onProcessTerminated = { id, crashState ->
+                updateTab(id) { tab ->
+                    tab.copy(
+                        crashState = crashState,
+                        isLoading = false,
+                        progress = 0,
+                    )
+                }
+                if (_state.value.activeTabId == id) {
+                    _state.update { it.copy(isFullScreen = false) }
+                }
+            },
+            onDownloadRequested = { downloadSession, response ->
+                val contentType = response.headers.entries
+                    .firstOrNull { it.key.equals("content-type", ignoreCase = true) }
+                    ?.value
+                    .orEmpty()
+                if (ExtensionManager.isAmoXpiUrl(response.uri) ||
+                    contentType.contains("application/x-xpinstall", ignoreCase = true)
+                ) {
+                    onAmoExtensionInstallRequested(response.uri)
+                } else {
+                    onDownloadRequested(downloadSession, response)
+                }
+            },
+        )
+
+        // 3. MediaSession Delegate (Background audio + Android MediaSessionCompat notification)
+        val mediaDelegate = BrowserMediaSessionDelegate(
+            appContext = appContext,
+            fallbackTitleProvider = titleProvider,
+            isPrivateSession = isPrivateProvider,
+        )
+        activeMediaSessionDelegate = mediaDelegate
+        session.mediaSessionDelegate = mediaDelegate
+
+        // 4. History Delegate (onVisited + getVisited backed by local BrowserRepository)
+        session.historyDelegate = BrowserHistoryDelegate(
+            repository = repository,
+            scope = scope,
+            isPrivateSession = isPrivateProvider,
+            currentTitleProvider = titleProvider,
+        )
+
+        // 5. Navigation Delegate (Direct AMO .xpi interception + onNewSession tab spawning)
+        session.navigationDelegate = object : GeckoSession.NavigationDelegate {
+            override fun onLocationChange(
+                session: GeckoSession,
+                url: String?,
+                perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
+                hasUserGesture: Boolean,
+            ) {
+                val nextUrl = url ?: return
+                applySiteSettingsToSession(session, tabId, nextUrl)
+                updateTab(tabId) { tab ->
+                    tab.copy(
+                        url = nextUrl,
+                        isViewSource = OmniboxInputParser.isViewSourceUrl(nextUrl),
+                        isReadingMode = false,
+                        crashState = TabCrashState.NONE,
+                        isSecure = OmniboxInputParser.isSecureUrl(nextUrl),
+                    )
+                }
+            }
+
+            override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+                updateTab(tabId) { it.copy(canGoBack = canGoBack) }
+            }
+
+            override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
+                updateTab(tabId) { it.copy(canGoForward = canGoForward) }
+            }
+
+            override fun onLoadRequest(
+                session: GeckoSession,
+                request: GeckoSession.NavigationDelegate.LoadRequest,
+            ): GeckoResult<AllowOrDeny> {
+                if (ExtensionManager.isAmoXpiUrl(request.uri)) {
+                    onAmoExtensionInstallRequested(request.uri)
+                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW) {
+                    if (request.hasUserGesture) {
+                        lastNewWindowGestureUri = request.uri
+                        lastNewWindowGestureAtMs = System.currentTimeMillis()
+                    } else {
+                        lastNewWindowGestureUri = null
+                        lastNewWindowGestureAtMs = 0L
+                    }
+                } else if (request.target == GeckoSession.NavigationDelegate.TARGET_WINDOW_CURRENT) {
+                    applySiteSettingsToSession(session, tabId, request.uri)
+                }
+                return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            }
+
+            override fun onNewSession(
+                session: GeckoSession,
+                uri: String,
+            ): GeckoResult<GeckoSession> {
+                // Block unsolicited popups by default when onNewSession fires without a recent
+                // user-gesture TARGET_WINDOW_NEW navigation, unless the current host allows popups.
+                val now = System.currentTimeMillis()
+                val gestureUri = lastNewWindowGestureUri
+                val hasRecentUserGesture = gestureUri != null &&
+                    (now - lastNewWindowGestureAtMs) <= 1_500L &&
+                    (gestureUri == uri || uri.isBlank())
+                lastNewWindowGestureUri = null
+                lastNewWindowGestureAtMs = 0L
+
+                val currentHostUrl = _state.value.tabs.firstOrNull { it.id == tabId }?.url.orEmpty()
+                val popupsAllowed = siteSettingsProvider(currentHostUrl).popups == SitePermissionSetting.ALLOW
+
+                if (!hasRecentUserGesture && !popupsAllowed) {
+                    promptDelegate.notifyBlockedPopup(uri)
+                    return GeckoResult.fromValue(null)
+                }
+                return openNewTabForExternalSession(uri)
+            }
+        }
+
+        // 6. Progress Delegate
+        session.progressDelegate = object : GeckoSession.ProgressDelegate {
+            override fun onPageStart(session: GeckoSession, url: String) {
+                updateTab(tabId) { tab ->
+                    tab.copy(
+                        url = url,
+                        isLoading = !url.equals(OmniboxInputParser.BLANK_URL, ignoreCase = true),
+                        progress = 10,
+                        crashState = TabCrashState.NONE,
+                        isViewSource = OmniboxInputParser.isViewSourceUrl(url),
+                        isSecure = OmniboxInputParser.isSecureUrl(url),
+                    )
+                }
+                if (currentSession === session && session.isOpen) {
+                    onSessionAttached(session)
+                }
+            }
+
+            override fun onPageStop(session: GeckoSession, success: Boolean) {
+                updateTab(tabId) { tab ->
+                    tab.copy(
+                        isLoading = false,
+                        progress = if (success) 100 else 0,
+                    )
+                }
+                activePageToolsPort?.let { syncCurrentPageToolsState(it) }
+            }
+
+            override fun onProgressChange(session: GeckoSession, progress: Int) {
+                updateTab(tabId) { tab ->
+                    tab.copy(
+                        progress = progress.coerceIn(0, 100),
+                        isLoading = progress in 1..99,
+                    )
+                }
+            }
+
+            override fun onSecurityChange(
+                session: GeckoSession,
+                securityInfo: GeckoSession.ProgressDelegate.SecurityInformation,
+            ) {
+                updateTab(tabId) { tab ->
+                    tab.copy(isSecure = securityInfo.isSecure)
+                }
+            }
+
+            override fun onSessionStateChange(
+                session: GeckoSession,
+                sessionState: GeckoSession.SessionState,
+            ) {
+                updateTab(tabId) { tab ->
+                    tab.copy(sessionState = sessionState)
+                }
+            }
+        }
+    }
+
+    private fun updateTab(tabId: String, transform: (BrowserTab) -> BrowserTab) {
+        _state.update { current ->
+            current.copy(
+                tabs = current.tabs.map { tab ->
+                    if (tab.id == tabId) transform(tab) else tab
+                },
+            )
+        }
+    }
+
+    companion object {
+        private const val INTERNAL_READER_EXTENSION_ID = "zaswix-reader@zaswix.browser"
+        private const val INTERNAL_READER_EXTENSION_URI =
+            "resource://android/assets/extensions/zaswix-reader/"
+        private const val NATIVE_APP_NAME = "zaswix_page_tools"
+        private const val COOKIE_BRIDGE_APP_NAME = "zaswix_cookies"
+    }
+}

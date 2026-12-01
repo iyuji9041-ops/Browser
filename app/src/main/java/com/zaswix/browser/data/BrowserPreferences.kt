@@ -1,0 +1,218 @@
+package com.zaswix.browser.data
+
+import android.content.Context
+import android.net.Uri
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import com.zaswix.browser.model.SearchEngine
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+import org.json.JSONObject
+
+private val Context.browserPreferencesDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "zaswix_browser_prefs",
+)
+
+enum class SitePermissionSetting {
+    ASK,
+    ALLOW,
+    BLOCK,
+}
+
+enum class SiteTrackingProtectionLevel {
+    STRICT,
+    STANDARD,
+    OFF,
+}
+
+data class SiteSettings(
+    val host: String = "",
+    val camera: SitePermissionSetting = SitePermissionSetting.ASK,
+    val microphone: SitePermissionSetting = SitePermissionSetting.ASK,
+    val location: SitePermissionSetting = SitePermissionSetting.ASK,
+    val notifications: SitePermissionSetting = SitePermissionSetting.ASK,
+    // Popups are blocked by default unless explicitly allowed for a host.
+    val popups: SitePermissionSetting = SitePermissionSetting.BLOCK,
+    val desktopMode: Boolean? = null,
+    val javascriptEnabled: Boolean = true,
+    val trackingProtection: SiteTrackingProtectionLevel = SiteTrackingProtectionLevel.STRICT,
+)
+
+data class PrivacyPreferences(
+    val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO,
+    val httpsOnlyEnabled: Boolean = true,
+    val dohEnabled: Boolean = true,
+    val darkReaderEnabled: Boolean = false,
+    val searchSuggestionsEnabled: Boolean = true,
+    val passwordSavingEnabled: Boolean = true,
+    val siteSettingsByHost: Map<String, SiteSettings> = emptyMap(),
+) {
+    fun siteSettingsFor(urlOrHost: String): SiteSettings {
+        val normalized = BrowserPreferences.normalizeSiteHost(urlOrHost)
+        if (normalized.isEmpty()) return SiteSettings()
+        return siteSettingsByHost[normalized] ?: SiteSettings(host = normalized)
+    }
+}
+
+class BrowserPreferences(context: Context) {
+    private val dataStore = context.applicationContext.browserPreferencesDataStore
+
+    private object Keys {
+        val SEARCH_ENGINE = stringPreferencesKey("search_engine_id")
+        val HTTPS_ONLY = booleanPreferencesKey("https_only_enabled")
+        val DOH_ENABLED = booleanPreferencesKey("doh_enabled")
+        val DARK_READER = booleanPreferencesKey("dark_reader_enabled")
+        val SEARCH_SUGGESTIONS = booleanPreferencesKey("search_suggestions_enabled")
+        val PASSWORD_SAVING = booleanPreferencesKey("password_saving_enabled")
+        val SITE_SETTINGS_JSON = stringPreferencesKey("site_settings_json")
+    }
+
+    val preferencesFlow: Flow<PrivacyPreferences> = dataStore.data.map { prefs ->
+        PrivacyPreferences(
+            searchEngine = SearchEngine.fromId(prefs[Keys.SEARCH_ENGINE]),
+            httpsOnlyEnabled = prefs[Keys.HTTPS_ONLY] ?: true,
+            dohEnabled = prefs[Keys.DOH_ENABLED] ?: true,
+            darkReaderEnabled = prefs[Keys.DARK_READER] ?: false,
+            searchSuggestionsEnabled = prefs[Keys.SEARCH_SUGGESTIONS] ?: true,
+            passwordSavingEnabled = prefs[Keys.PASSWORD_SAVING] ?: true,
+            siteSettingsByHost = parseSiteSettingsMap(prefs[Keys.SITE_SETTINGS_JSON]),
+        )
+    }
+
+    suspend fun setSearchEngine(engine: SearchEngine) {
+        dataStore.edit { prefs ->
+            prefs[Keys.SEARCH_ENGINE] = engine.id
+        }
+    }
+
+    suspend fun setHttpsOnlyEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.HTTPS_ONLY] = enabled
+        }
+    }
+
+    suspend fun setDohEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.DOH_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setDarkReaderEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.DARK_READER] = enabled
+        }
+    }
+
+    suspend fun setSearchSuggestionsEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.SEARCH_SUGGESTIONS] = enabled
+        }
+    }
+
+    suspend fun setPasswordSavingEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.PASSWORD_SAVING] = enabled
+        }
+    }
+
+    suspend fun updateSiteSettings(
+        urlOrHost: String,
+        transform: (SiteSettings) -> SiteSettings,
+    ) {
+        val host = normalizeSiteHost(urlOrHost)
+        if (host.isEmpty()) return
+        dataStore.edit { prefs ->
+            val currentMap = parseSiteSettingsMap(prefs[Keys.SITE_SETTINGS_JSON]).toMutableMap()
+            val existing = currentMap[host] ?: SiteSettings(host = host)
+            currentMap[host] = transform(existing).copy(host = host)
+            prefs[Keys.SITE_SETTINGS_JSON] = encodeSiteSettingsMap(currentMap)
+        }
+    }
+
+    suspend fun resetSiteSettings(urlOrHost: String) {
+        val host = normalizeSiteHost(urlOrHost)
+        if (host.isEmpty()) return
+        dataStore.edit { prefs ->
+            val currentMap = parseSiteSettingsMap(prefs[Keys.SITE_SETTINGS_JSON]).toMutableMap()
+            currentMap.remove(host)
+            prefs[Keys.SITE_SETTINGS_JSON] = encodeSiteSettingsMap(currentMap)
+        }
+    }
+
+    private fun parseSiteSettingsMap(rawJson: String?): Map<String, SiteSettings> {
+        if (rawJson.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val root = JSONObject(rawJson)
+            buildMap {
+                val keys = root.keys()
+                while (keys.hasNext()) {
+                    val host = keys.next()
+                    val obj = root.optJSONObject(host) ?: continue
+                    put(
+                        host,
+                        SiteSettings(
+                            host = host,
+                            camera = parsePerm(obj.optString("camera"), SitePermissionSetting.ASK),
+                            microphone = parsePerm(obj.optString("microphone"), SitePermissionSetting.ASK),
+                            location = parsePerm(obj.optString("location"), SitePermissionSetting.ASK),
+                            notifications = parsePerm(obj.optString("notifications"), SitePermissionSetting.ASK),
+                            popups = parsePerm(obj.optString("popups"), SitePermissionSetting.BLOCK),
+                            desktopMode = if (obj.has("desktopMode") && !obj.isNull("desktopMode")) {
+                                obj.optBoolean("desktopMode")
+                            } else {
+                                null
+                            },
+                            javascriptEnabled = obj.optBoolean("javascriptEnabled", true),
+                            trackingProtection = parseEtp(obj.optString("trackingProtection")),
+                        ),
+                    )
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeSiteSettingsMap(map: Map<String, SiteSettings>): String {
+        val root = JSONObject()
+        map.forEach { (host, s) ->
+            val obj = JSONObject()
+                .put("camera", s.camera.name)
+                .put("microphone", s.microphone.name)
+                .put("location", s.location.name)
+                .put("notifications", s.notifications.name)
+                .put("popups", s.popups.name)
+                .put("javascriptEnabled", s.javascriptEnabled)
+                .put("trackingProtection", s.trackingProtection.name)
+            if (s.desktopMode != null) {
+                obj.put("desktopMode", s.desktopMode)
+            }
+            root.put(host, obj)
+        }
+        return root.toString()
+    }
+
+    private fun parsePerm(value: String?, fallback: SitePermissionSetting): SitePermissionSetting {
+        if (value.isNullOrBlank()) return fallback
+        return runCatching { SitePermissionSetting.valueOf(value) }.getOrDefault(fallback)
+    }
+
+    private fun parseEtp(value: String?): SiteTrackingProtectionLevel {
+        if (value.isNullOrBlank()) return SiteTrackingProtectionLevel.STRICT
+        return runCatching { SiteTrackingProtectionLevel.valueOf(value) }
+            .getOrDefault(SiteTrackingProtectionLevel.STRICT)
+    }
+
+    companion object {
+        fun normalizeSiteHost(urlOrHost: String): String {
+            val trimmed = urlOrHost.trim()
+            if (trimmed.isEmpty()) return ""
+            val parsedHost = runCatching { Uri.parse(trimmed).host }.getOrNull()
+            return (parsedHost?.takeIf { it.isNotBlank() } ?: trimmed)
+                .lowercase()
+                .removePrefix("www.")
+        }
+    }
+}

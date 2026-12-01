@@ -1,0 +1,324 @@
+<resources>
+    <string name="app_name">Zaswix Browser</string>
+
+    <!-- Omnibox and Navigation -->
+    <string name="cd_back">Go back</string>
+    <string name="cd_forward">Go forward</string>
+    <string name="cd_tabs">Open tab switcher</string>
+    <string name="cd_tools_menu">Open tools menu</string>
+    <string name="cd_clear_url">Clear address bar</string>
+    <string name="cd_submit_url">Navigate</string>
+    <string name="cd_secure_connection">Secure HTTPS connection</string>
+    <string name="cd_insecure_connection">Unencrypted connection</string>
+    <string name="cd_view_source_active">View source mode active</string>
+    <string name="cd_incognito_active">Incognito mode active</string>
+    <string name="cd_search_icon">Search or enter address</string>
+    <string name="cd_bookmark_star_add">Bookmark this page</string>
+    <string name="cd_bookmark_star_saved">Remove bookmark</string>
+    <string name="cd_insert_suggestion">Insert suggestion into address bar</string>
+    <string name="omnibox_placeholder">Search or enter address</string>
+    <string name="omnibox_incognito_placeholder">Search privately</string>
+    <string name="tab_new_title">New Tab</string>
+    <string name="tab_incognito_title">Incognito Tab</string>
+
+    <!-- Start Page -->
+    <string name="start_page_brand">ZASWIX</string>
+
+    <!-- Find in Page -->
+    <string name="find_placeholder">Find in page</string>
+    <string name="cd_find_prev">Previous match</string>
+    <string name="cd_find_next">Next match</string>
+    <string name="cd_find_close">Close find bar</string>
+
+    <!-- Tools Bottom Sheet -->
+    <string name="tools_title">Tools</string>
+    <string name="tools_reload">Reload</string>
+    <string name="tools_stop">Stop</string>
+    <string name="tools_new_tab">New Tab</string>
+    <string name="tools_incognito">Incognito</string>
+    <string name="tools_bookmark_add">Bookmark</string>
+    <string name="tools_bookmark_saved">Saved</string>
+    <string name="tools_copy_url">Copy URL</string>
+    <string name="tools_share_url">Share</string>
+    <string name="tools_find_in_page">Find in Page</string>
+    <string name="tools_find_in_page_desc">Search text on the current webpage</string>
+    <string name="tools_install_webapp">Install as App</string>
+    <string name="tools_install_webapp_desc">Pin this website to home screen in standalone mode</string>
+    <string name="tools_bookmarks">Bookmarks</string>
+    <string name="tools_history">History</string>
+    <string name="tools_downloads">Downloads</string>
+    <string name="tools_dark_reader">Dark Reader</string>
+    <string name="tools_dark_reader_desc">Force dark theme on bright websites</string>
+    <string name="tools_reading_mode">Reading Mode</string>
+    <string name="tools_reading_mode_desc">Clean distraction-free article view</string>
+    <string name="tools_desktop_site">Desktop Site</string>
+    <string name="tools_desktop_site_desc">Request desktop user agent and reload</string>
+    <string name="tools_view_source">View Source</string>
+    <string name="tools_view_source_desc">Inspect raw page HTML source</string>
+    <string name="tools_install_xpi">Install WebExtension (.xpi)</string>
+    <string name="tools_install_xpi_desc">Load local extension package such as uBlock Origin</string>
+    <string name="tools_settings">Search and Privacy Settings</string>
+    <string name="tools_settings_desc">Default search engine, DoH, HTTPS-Only, extensions</string>
+    <string name="tools_shred_data">Shred Session Data</string>
+    <string name="tools_shred_data_desc">Clear cookies, caches, history, site storage, and close all tabs</string>
+
+    <!-- Tab Switcher Sheet -->
+    <string name="tabs_sheet_title">Tabs</string>
+    <string name="tabs_sheet_new_tab">New Tab</string>
+    <string name="tabs_sheet_new_incognito">Incognito</string>
+    <string name="tabs_sheet_shred">Shred</string>
+    <string name="tabs_status_active">ACTIVE</string>
+    <string name="tabs_status_hibernated">HIBERNATED</string>
+    <string name="tabs_badge_incognito">INCOGNITO</string>
+    <string name="tabs_badge_desktop">DESKTOP</string>
+    <string name="tabs_badge_source">SOURCE</string>
+    <string name="tabs_badge_reader">READER</string>
+    <string name="cd_close_tab">Close tab</string>
+
+    <!-- Bookmarks Sheet -->
+    <string name="bookmarks_title">Bookmarks</string>
+    <string name="bookmarks_search_placeholder">Search bookmarks or folders</string>
+    <string name="bookmarks_empty">No bookmarks saved yet.</string>
+    <string name="bookmarks_import_json">Import JSON</string>
+    <string name="bookmarks_export_json">Export JSON</string>
+    <string name="bookmarks_folder_all">All</string>
+    <string name="bookmarks_folder_default">General</string>
+    <string name="cd_delete_bookmark">Remove bookmark</string>
+    <string name="cd_toggle_bookmark">Toggle bookmark</string>
+
+    <!-- History Sheet -->
+    <string name="history_title">History</string>
+    <string name="history_search_placeholder">Search history</string>
+    <string name="history_clear_all">Clear All</string>
+    <string name="history_empty">No browsing history recorded.</string>
+    <string name="cd_delete_history">Delete history item</string>
+
+    <!-- Downloads Sheet -->
+    <string name="downloads_title">Downloads</string>
+    <string name="downloads_clear">Clear</string>
+    <string name="downloads_empty">No downloads yet.</string>
+    <string name="downloads_status_running">DOWNLOADING</string>
+    <string name="downloads_status_paused">PAUSED</string>
+    <string name="downloads_status_completed">SAVED</string>
+    <string name="downloads_status_failed">FAILED</string>
+    <string name="downloads_status_cancelled">CANCELLED</string>
+    <string name="downloads_private_badge">PRIVATE</string>
+    <string name="cd_delete_download">Remove download entry</string>
+    <string name="cd_pause_download">Pause download</string>
+    <string name="cd_resume_download">Resume download</string>
+    <string name="cd_cancel_download">Cancel download</string>
+    <string name="cd_retry_download">Retry download</string>
+    <string name="cd_open_download">Open downloaded file</string>
+    <string name="cd_share_download">Share downloaded file</string>
+    <string name="download_channel_name">File Downloads</string>
+    <string name="download_channel_desc">Progress and completion alerts for normal-tab downloads</string>
+    <string name="download_notif_multiple">Downloading %1$d files</string>
+    <string name="download_notif_complete">Download complete</string>
+    <string name="download_notif_failed">Download failed</string>
+    <string name="download_error_low_storage">Not enough storage space available</string>
+    <string name="download_error_network_lost">Network connection lost</string>
+    <string name="download_error_generic">Download interrupted</string>
+
+    <!-- Web App Mode -->
+    <string name="webapp_install_title">Install Website as App</string>
+    <string name="webapp_install_label">App name</string>
+    <string name="webapp_install_confirm">Install</string>
+    <string name="webapp_exit_cd">Exit standalone app mode</string>
+    <string name="webapp_open_in_browser">Browser</string>
+
+    <!-- Settings Sheet -->
+    <string name="settings_title">Browser Settings</string>
+    <string name="settings_section_search">Default Search Engine</string>
+    <string name="settings_section_privacy">Gecko Engine Privacy</string>
+    <string name="settings_etp_title">Enhanced Tracking Protection</string>
+    <string name="settings_etp_desc">Strict mode locked at runtime initialization</string>
+    <string name="settings_etp_locked">STRICT</string>
+    <string name="settings_https_only_title">HTTPS-Only Mode</string>
+    <string name="settings_https_only_desc">Upgrade all connections to encrypted HTTPS</string>
+    <string name="settings_doh_title">DNS-over-HTTPS (DoH)</string>
+    <string name="settings_doh_desc">Encrypt DNS lookups via Mozilla Cloudflare resolver</string>
+    <string name="settings_suggestions_title">Search Suggestions</string>
+    <string name="settings_suggestions_desc">Show live autocomplete and local suggestions in normal tabs (always off in Incognito)</string>
+    <string name="settings_section_extensions">Installed Extensions</string>
+    <string name="settings_no_extensions">No WebExtensions installed yet.</string>
+    <string name="settings_install_extension_cta">Install from .xpi file</string>
+    <string name="cd_remove_extension">Uninstall extension</string>
+
+    <!-- Dialogs and Feedback -->
+    <string name="dialog_shred_title">Shred All Session Data?</string>
+    <string name="dialog_shred_message">This will immediately close all tabs and permanently erase all cookies, caches, history, site storage, and active sessions.</string>
+    <string name="dialog_shred_confirm">Shred Now</string>
+    <string name="dialog_cancel">Cancel</string>
+    <string name="dialog_ext_install_title">Install WebExtension</string>
+    <string name="dialog_ext_install_confirm">Install</string>
+    <string name="dialog_ext_install_deny">Deny</string>
+    <string name="dialog_ext_update_title">Update WebExtension</string>
+    <string name="dialog_ext_update_confirm">Update</string>
+    <string name="dialog_ext_optional_title">Extension Permission Request</string>
+    <string name="dialog_ext_optional_confirm">Allow</string>
+    <string name="dialog_ext_permissions_label">Requested permissions:</string>
+    <string name="dialog_ext_new_permissions_label">New permissions requested:</string>
+    <string name="dialog_ext_no_permissions">No special permissions requested.</string>
+
+    <!-- Extensions UI & AMO -->
+    <string name="tools_extensions">Extensions</string>
+    <string name="tools_extensions_desc">Open extension popups, options, and add-ons</string>
+    <string name="tools_browse_amo">Browse Add-ons (AMO)</string>
+    <string name="tools_browse_amo_desc">Install extensions directly from addons.mozilla.org</string>
+    <string name="extensions_sheet_title">Extensions</string>
+    <string name="extensions_empty">No WebExtensions installed yet. Browse Mozilla Add-ons or load a local .xpi package.</string>
+    <string name="extensions_open_popup">Popup</string>
+    <string name="extensions_open_options">Options</string>
+    <string name="extensions_browse_amo_cta">Browse Add-ons (AMO)</string>
+    <string name="extensions_install_local_cta">Load .xpi</string>
+    <string name="extensions_popup_close_cd">Close extension popup</string>
+    <string name="extensions_popup_options_cd">Open extension options</string>
+    <string name="extensions_allow_private_title">Allow in private browsing</string>
+    <string name="extensions_allow_private_desc">When off, this extension cannot read or modify pages in Incognito tabs.</string>
+    <string name="extensions_check_updates_cta">Check for updates</string>
+    <string name="extensions_checking_updates">Checking for updates...</string>
+    <string name="cd_extensions_button">Open extensions</string>
+
+    <string name="snackbar_url_copied">URL copied to clipboard</string>
+    <string name="snackbar_shred_complete">Session data shredded</string>
+    <string name="snackbar_shred_failed">Unable to shred all session data</string>
+    <string name="snackbar_ext_installing">Installing extension...</string>
+    <string name="snackbar_ext_installing_amo">Installing extension from Mozilla Add-ons...</string>
+    <string name="snackbar_ext_installed">Installed extension: %1$s</string>
+    <string name="snackbar_ext_failed">Extension install failed: %1$s</string>
+    <string name="snackbar_ext_removed">Removed extension: %1$s</string>
+    <string name="snackbar_ext_no_popup">This extension has no interactive popup</string>
+    <string name="snackbar_ext_private_toggle_failed">Unable to update private browsing permission</string>
+    <string name="snackbar_ext_updates_none_installed">No extensions installed to update</string>
+    <string name="snackbar_ext_updates_up_to_date">All extensions are up to date</string>
+    <string name="snackbar_ext_updates_applied">Updated %1$d extension(s)</string>
+    <string name="snackbar_ext_updates_failed">Update check failed for %1$d extension(s)</string>
+    <string name="snackbar_view_source_unavailable">Open a webpage before toggling View Source</string>
+    <string name="snackbar_page_required">Open a webpage first</string>
+    <string name="snackbar_bookmark_added">Bookmark saved</string>
+    <string name="snackbar_bookmark_removed">Bookmark removed</string>
+    <string name="snackbar_bookmarks_exported">Exported %1$d bookmarks to JSON</string>
+    <string name="snackbar_bookmarks_export_failed">Bookmark export failed</string>
+    <string name="snackbar_bookmarks_imported">Imported %1$d new bookmarks</string>
+    <string name="snackbar_bookmarks_import_none">No new bookmarks found in file</string>
+    <string name="snackbar_bookmarks_import_failed">Invalid bookmark JSON file</string>
+    <string name="snackbar_history_cleared">History cleared</string>
+    <string name="snackbar_download_enqueued">Download started: %1$s</string>
+    <string name="snackbar_download_started">Downloading %1$s</string>
+    <string name="snackbar_download_completed">Saved %1$s</string>
+    <string name="snackbar_private_download_completed">Private download ready: %1$s</string>
+    <string name="snackbar_download_failed">Download failed: %1$s</string>
+    <string name="snackbar_download_open_failed">No app found to open this file</string>
+    <string name="snackbar_download_share_failed">Unable to share this file</string>
+    <string name="snackbar_webapp_requested">Home screen app shortcut requested</string>
+    <string name="snackbar_webapp_unsupported">Launcher does not support pinned app shortcuts</string>
+    <string name="snackbar_image_download_started">Image download started</string>
+    <string name="snackbar_image_download_failed">Unable to save image</string>
+
+    <!-- Web Prompts -->
+    <string name="prompt_alert_title">Page Notice</string>
+    <string name="prompt_confirm_title">Confirm Action</string>
+    <string name="prompt_text_title">Page Prompt</string>
+    <string name="prompt_auth_title">Sign In Required</string>
+    <string name="prompt_choice_title">Select Option</string>
+    <string name="prompt_ok">OK</string>
+    <string name="prompt_confirm">Confirm</string>
+    <string name="prompt_sign_in">Sign In</string>
+    <string name="prompt_username">Username</string>
+    <string name="prompt_password">Password</string>
+    <string name="prompt_input_hint">Enter value</string>
+    <string name="popup_banner_title">Popup Blocked</string>
+    <string name="popup_banner_message">Allow popup window from %1$s?</string>
+    <string name="popup_allow">Allow</string>
+    <string name="popup_block">Block</string>
+
+    <!-- Site Permissions -->
+    <string name="permission_dialog_title">Site Permission Request</string>
+    <string name="permission_dialog_message">%1$s wants to access %2$s.</string>
+    <string name="permission_allow">Allow</string>
+    <string name="permission_deny">Deny</string>
+    <string name="permission_label_camera">Camera</string>
+    <string name="permission_label_microphone">Microphone</string>
+    <string name="permission_label_camera_mic">Camera and Microphone</string>
+    <string name="permission_label_location">Location</string>
+    <string name="permission_label_notifications">Notifications</string>
+    <string name="permission_label_storage">Persistent Storage</string>
+    <string name="permission_label_autoplay">Media Autoplay</string>
+    <string name="permission_label_media_key">Protected Media Playback</string>
+    <string name="permission_label_generic">Device Feature</string>
+
+    <!-- Context Menu -->
+    <string name="context_menu_open_new_tab">Open in New Tab</string>
+    <string name="context_menu_copy_link">Copy Link Address</string>
+    <string name="context_menu_share_link">Share Link</string>
+    <string name="context_menu_save_image">Save Image</string>
+
+    <!-- Crash & Kill Recovery -->
+    <string name="tab_crashed_title">Tab Process Interrupted</string>
+    <string name="tab_crashed_message">The web rendering process crashed unexpectedly. Reload this tab to restore the page.</string>
+    <string name="tab_killed_title">Tab Reclaimed by System</string>
+    <string name="tab_killed_message">Android closed the background content process to conserve memory. Reload this tab to continue.</string>
+    <string name="tab_reload_action">Reload Tab</string>
+    <string name="tab_close_action">Close Tab</string>
+
+    <!-- Media Playback Notification -->
+    <string name="media_channel_name">Media Playback</string>
+    <string name="media_channel_desc">Controls for active audio and video playing in Zaswix Browser</string>
+    <string name="media_action_play">Play</string>
+    <string name="media_action_pause">Pause</string>
+    <string name="media_action_stop">Stop</string>
+    <string name="media_default_title">Playing Media</string>
+    <string name="cd_zaswix_logo">Zaswix logo</string>
+
+    <!-- Password Manager & Autofill -->
+    <string name="settings_section_passwords">Passwords &amp; Autofill</string>
+    <string name="settings_passwords_summary">%1$d saved  |  Saving %2$s</string>
+    <string name="settings_state_on">On</string>
+    <string name="settings_state_off">Off</string>
+    <string name="passwords_title">Saved Passwords</string>
+    <string name="passwords_save_toggle_title">Offer to save passwords</string>
+    <string name="passwords_save_toggle_desc">Encrypted locally with Android Keystore. Never saved in Incognito tabs.</string>
+    <string name="passwords_search_placeholder">Search saved logins</string>
+    <string name="passwords_empty">No saved logins yet.</string>
+    <string name="passwords_no_username">(No username)</string>
+    <string name="passwords_edit_title">Edit login for %1$s</string>
+    <string name="password_save_prompt_title">Save password?</string>
+    <string name="password_update_prompt_title">Update saved password?</string>
+    <string name="password_save_cta">Save</string>
+    <string name="password_update_cta">Update</string>
+    <string name="password_not_now">Not now</string>
+    <string name="password_autofill_title">Autofill Login</string>
+    <string name="password_autofill_auth_hint">Biometric or device unlock required before filling</string>
+    <string name="password_biometric_title">Verify to autofill password</string>
+    <string name="password_biometric_subtitle">Authenticate to fill saved credentials for %1$s</string>
+    <string name="snackbar_password_auth_failed">Authentication required to autofill password</string>
+    <string name="snackbar_password_saved">Password updated in encrypted vault</string>
+    <string name="snackbar_password_deleted">Saved login deleted</string>
+    <string name="cd_toggle_password_visibility">Toggle password visibility</string>
+    <string name="cd_edit_login">Edit saved login</string>
+    <string name="cd_delete_login">Delete saved login</string>
+
+    <!-- Per-Site Settings & Popup Blocker -->
+    <string name="cd_open_site_settings">Open site settings</string>
+    <string name="site_settings_title">Site Settings</string>
+    <string name="site_settings_secure_label">Connection is encrypted (HTTPS)</string>
+    <string name="site_settings_insecure_label">Connection is not encrypted</string>
+    <string name="site_settings_section_permissions">Permissions</string>
+    <string name="site_settings_section_controls">Site Controls</string>
+    <string name="site_settings_popups">Popups</string>
+    <string name="site_settings_desktop_desc">Remember desktop viewport and user agent for this site</string>
+    <string name="site_settings_javascript">JavaScript</string>
+    <string name="site_settings_javascript_desc">Allow scripts to run on this host</string>
+    <string name="site_settings_tracking_protection">Tracking Protection</string>
+    <string name="site_settings_clear_data">Clear site data for this site</string>
+    <string name="site_perm_ask">Ask</string>
+    <string name="site_perm_allow">Allow</string>
+    <string name="site_perm_block">Block</string>
+    <string name="site_etp_strict">Strict</string>
+    <string name="site_etp_standard">Standard</string>
+    <string name="site_etp_off">Off</string>
+    <string name="snackbar_site_data_cleared">Cleared site data for %1$s</string>
+    <string name="snackbar_site_data_clear_failed">Unable to clear site data</string>
+    <string name="extensions_recommended_section">Recommended</string>
+    <string name="extensions_installed_badge">Installed</string>
+</resources>

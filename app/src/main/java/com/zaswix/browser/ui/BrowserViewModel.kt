@@ -1,0 +1,1122 @@
+package com.zaswix.browser.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.zaswix.browser.R
+import com.zaswix.browser.data.BookmarkItem
+import com.zaswix.browser.data.BookmarkRepository
+import com.zaswix.browser.data.BrowserPreferences
+import com.zaswix.browser.data.BrowserRepository
+import com.zaswix.browser.data.DownloadRecord
+import com.zaswix.browser.data.DownloadStatus
+import com.zaswix.browser.data.HistoryEntry
+import com.zaswix.browser.data.PasswordVaultRepository
+import com.zaswix.browser.data.PrivacyPreferences
+import com.zaswix.browser.data.SavedLogin
+import com.zaswix.browser.data.SitePermissionSetting
+import com.zaswix.browser.data.SiteSettings
+import com.zaswix.browser.engine.ActiveExtensionPopup
+import com.zaswix.browser.engine.ActivePromptRequest
+import com.zaswix.browser.engine.BrowserAutocompleteDelegate
+import com.zaswix.browser.engine.BrowserPermissionDelegate
+import com.zaswix.browser.engine.BrowserPromptDelegate
+import com.zaswix.browser.engine.ContextMenuRequest
+import com.zaswix.browser.engine.DownloadExecutor
+import com.zaswix.browser.engine.DownloadForegroundService
+import com.zaswix.browser.engine.ExtensionActionDelegate
+import com.zaswix.browser.engine.ExtensionManager
+import com.zaswix.browser.engine.ExtensionPromptRequest
+import com.zaswix.browser.engine.GeckoRuntimeProvider
+import com.zaswix.browser.engine.ManagedExtension
+import com.zaswix.browser.engine.OmniboxSuggestion
+import com.zaswix.browser.engine.PendingAndroidPermissionsRequest
+import com.zaswix.browser.engine.PendingLoginSavePrompt
+import com.zaswix.browser.engine.PendingLoginSelectPrompt
+import com.zaswix.browser.engine.PendingPopupRequest
+import com.zaswix.browser.engine.PendingSitePermissionDialog
+import com.zaswix.browser.engine.SearchSuggestionProvider
+import com.zaswix.browser.engine.TabManager
+import com.zaswix.browser.engine.TabsState
+import com.zaswix.browser.media.MediaPlaybackService
+import com.zaswix.browser.model.SearchEngine
+import com.zaswix.browser.util.WebAppShortcutHelper
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.mozilla.geckoview.Autocomplete
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.WebResponse
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
+
+enum class ActiveModal {
+    NONE,
+    TOOLS,
+    TAB_SWITCHER,
+    EXTENSIONS,
+    BOOKMARKS,
+    HISTORY,
+    DOWNLOADS,
+    SETTINGS,
+    PASSWORDS,
+    SITE_SETTINGS,
+    SHRED_CONFIRM,
+    INSTALL_WEBAPP,
+}
+
+data class BrowserUiState(
+    val tabsState: TabsState = TabsState(),
+    val preferences: PrivacyPreferences = PrivacyPreferences(),
+    val activeModal: ActiveModal = ActiveModal.NONE,
+    val bookmarks: List<BookmarkItem> = emptyList(),
+    val history: List<HistoryEntry> = emptyList(),
+    val downloads: List<DownloadRecord> = emptyList(),
+    val savedLogins: List<SavedLogin> = emptyList(),
+    val installedExtensions: List<ManagedExtension> = emptyList(),
+    val isInstallingExtension: Boolean = false,
+    val isCheckingExtensionUpdates: Boolean = false,
+    val isShredding: Boolean = false,
+    val isWebAppMode: Boolean = false,
+    val webAppTitle: String = "",
+    val pendingExtensionPrompt: ExtensionPromptRequest? = null,
+    val activeExtensionPopup: ActiveExtensionPopup? = null,
+    val contextMenuRequest: ContextMenuRequest? = null,
+) {
+    val isCurrentPageBookmarked: Boolean
+        get() {
+            val currentUrl = tabsState.activeTab?.url ?: return false
+            if (currentUrl.isBlank() || tabsState.activeTab?.isBlank == true) return false
+            return bookmarks.any { it.url.equals(currentUrl, ignoreCase = true) }
+        }
+}
+
+class BrowserViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val appContext = application.applicationContext
+    private val runtime = GeckoRuntimeProvider.getOrCreate(appContext)
+    private val preferencesStore = BrowserPreferences(appContext)
+    private val bookmarkRepository = BookmarkRepository(appContext)
+    // Shared singleton ensures DownloadForegroundService updates stream directly into uiState.
+    private val repository = BrowserRepository.getInstance(appContext)
+    private val passwordVault = PasswordVaultRepository(appContext)
+
+    private val preferencesFlow = preferencesStore.preferencesFlow.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = PrivacyPreferences(),
+    )
+
+    val promptDelegate: BrowserPromptDelegate = BrowserPromptDelegate(
+        isPasswordSavingEnabled = { preferencesFlow.value.passwordSavingEnabled },
+        isPopupAllowedForCurrentSite = {
+            val activeUrl = tabManager.state.value.activeTab?.url.orEmpty()
+            preferencesFlow.value.siteSettingsFor(activeUrl).popups == SitePermissionSetting.ALLOW
+        },
+        onAllowBlockedPopupUrl = { blockedUrl ->
+            val isPrivate = tabManager.state.value.activeTab?.isPrivate == true
+            tabManager.createNewTab(initialUrl = blockedUrl, isPrivate = isPrivate)
+        },
+    )
+    val permissionDelegate = BrowserPermissionDelegate(
+        appContext = appContext,
+        siteSettingsProvider = { urlOrHost -> preferencesFlow.value.siteSettingsFor(urlOrHost) },
+    )
+
+    val activePrompt: StateFlow<ActivePromptRequest?> = promptDelegate.activePrompt
+    val pendingPopup: StateFlow<PendingPopupRequest?> = promptDelegate.pendingPopup
+    val pendingLoginSave: StateFlow<PendingLoginSavePrompt?> = promptDelegate.pendingLoginSave
+    val pendingLoginSelect: StateFlow<PendingLoginSelectPrompt?> = promptDelegate.pendingLoginSelect
+    val pendingAndroidPermissions: StateFlow<PendingAndroidPermissionsRequest?> =
+        permissionDelegate.pendingAndroidPermissions
+    val pendingSitePermission: StateFlow<PendingSitePermissionDialog?> =
+        permissionDelegate.pendingSitePermission
+
+    private val contextMenuRequest = MutableStateFlow<ContextMenuRequest?>(null)
+
+    private lateinit var extensionManager: ExtensionManager
+
+    private val tabManager: TabManager = TabManager(
+        appContext = appContext,
+        runtime = runtime,
+        repository = repository,
+        scope = viewModelScope,
+        promptDelegate = promptDelegate,
+        permissionDelegate = permissionDelegate,
+        onContextMenuRequested = { request ->
+            contextMenuRequest.value = request
+        },
+        onDownloadRequested = { session, response ->
+            startDownload(session, response)
+        },
+        onAmoExtensionInstallRequested = { xpiUri ->
+            installExtensionFromAmo(xpiUri)
+        },
+        onSessionAttached = { session ->
+            if (::extensionManager.isInitialized) {
+                extensionManager.attachDelegatesForSession(session)
+            }
+        },
+        onSessionDetached = { session ->
+            if (::extensionManager.isInitialized) {
+                extensionManager.detachDelegatesForSession(session)
+            }
+        },
+        onLastPrivateTabClosed = {
+            clearPrivateDownloadsSession()
+        },
+        siteSettingsProvider = { urlOrHost -> preferencesFlow.value.siteSettingsFor(urlOrHost) },
+    )
+
+    private val extensionActionDelegate: ExtensionActionDelegate = ExtensionActionDelegate(
+        runtime = runtime,
+        isActiveTabPrivate = { tabManager.state.value.activeTab?.isPrivate == true },
+        onOpenNewTabFromPopup = { uri -> tabManager.openNewTabForExternalSession(uri) },
+        promptDelegate = promptDelegate,
+        permissionDelegate = permissionDelegate,
+    )
+
+    private val autocompleteDelegate = BrowserAutocompleteDelegate(
+        vault = passwordVault,
+        scope = viewModelScope,
+        isPasswordSavingEnabled = { preferencesFlow.value.passwordSavingEnabled },
+        isActiveTabPrivate = { tabManager.state.value.activeTab?.isPrivate == true },
+    )
+
+    init {
+        // Attach encrypted login storage delegate to GeckoRuntime so login forms fetch/save
+        // exclusively through our Keystore-backed vault.
+        runtime.autocompleteStorageDelegate = autocompleteDelegate
+        extensionManager = ExtensionManager(
+            runtime = runtime,
+            scope = viewModelScope,
+            actionDelegate = extensionActionDelegate,
+            onExtensionRequestedNewTab = { uri -> tabManager.openNewTabForExternalSession(uri) },
+            activeSessionProvider = { tabManager.state.value.activeSession },
+        )
+    }
+
+    private val activeModal = MutableStateFlow(ActiveModal.NONE)
+    private val isInstallingExtension = MutableStateFlow(false)
+    private val isCheckingExtensionUpdates = MutableStateFlow(false)
+    private val isShredding = MutableStateFlow(false)
+    private val isWebAppMode = MutableStateFlow(false)
+    private val webAppTitle = MutableStateFlow("")
+
+    private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 6)
+    val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
+
+    private val _omniboxSuggestions = MutableStateFlow<List<OmniboxSuggestion>>(emptyList())
+    val omniboxSuggestions: StateFlow<List<OmniboxSuggestion>> = _omniboxSuggestions.asStateFlow()
+    private var suggestionJob: Job? = null
+
+    // Ephemeral in-memory state for private-tab downloads so progress shows in-app without ever
+    // writing private filenames or URLs to BrowserRepository's persistent download history.
+    private val _privateDownloads = MutableStateFlow<List<DownloadRecord>>(emptyList())
+    private val activePrivateDownloadJobs = CopyOnWriteArrayList<Job>()
+
+    private val bookmarksFlow = bookmarkRepository.bookmarks.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyList(),
+    )
+
+    private data class CoreSlice(
+        val tabs: TabsState,
+        val prefs: PrivacyPreferences,
+        val modal: ActiveModal,
+        val isWebApp: Boolean,
+        val webAppTitle: String,
+    )
+
+    private data class DataSlice(
+        val bookmarks: List<BookmarkItem>,
+        val history: List<HistoryEntry>,
+        val downloads: List<DownloadRecord>,
+        val savedLogins: List<SavedLogin>,
+    )
+
+    private data class ExtensionUiSlice(
+        val installedExtensions: List<ManagedExtension>,
+        val isInstallingExtension: Boolean,
+        val isCheckingExtensionUpdates: Boolean,
+        val isShredding: Boolean,
+        val pendingExtensionPrompt: ExtensionPromptRequest?,
+        val activeExtensionPopup: ActiveExtensionPopup?,
+    )
+
+    private val coreSliceFlow = combine(
+        tabManager.state,
+        preferencesFlow,
+        activeModal,
+        isWebAppMode,
+        webAppTitle,
+    ) { tabs, prefs, modal, webApp, title ->
+        CoreSlice(tabs, prefs, modal, webApp, title)
+    }
+
+    private val dataSliceFlow = combine(
+        bookmarksFlow,
+        repository.history,
+        repository.downloads,
+        _privateDownloads,
+        passwordVault.logins,
+    ) { bookmarks, history, downloads, privateDownloads, savedLogins ->
+        DataSlice(bookmarks, history, privateDownloads + downloads, savedLogins)
+    }
+
+    private val extensionFlagsFlow = combine(
+        isInstallingExtension,
+        isCheckingExtensionUpdates,
+        isShredding,
+    ) { installing, checking, shredding ->
+        Triple(installing, checking, shredding)
+    }
+
+    private val extensionSliceFlow = combine(
+        extensionManager.installedExtensions,
+        extensionFlagsFlow,
+        extensionManager.pendingPrompt,
+        extensionManager.activePopup,
+    ) { exts, flags, prompt, popup ->
+        ExtensionUiSlice(
+            installedExtensions = exts,
+            isInstallingExtension = flags.first,
+            isCheckingExtensionUpdates = flags.second,
+            isShredding = flags.third,
+            pendingExtensionPrompt = prompt,
+            activeExtensionPopup = popup,
+        )
+    }
+
+    val uiState: StateFlow<BrowserUiState> = combine(
+        coreSliceFlow,
+        dataSliceFlow,
+        extensionSliceFlow,
+        contextMenuRequest,
+    ) { core, data, extSlice, contextMenu ->
+        BrowserUiState(
+            tabsState = core.tabs,
+            preferences = core.prefs,
+            activeModal = core.modal,
+            bookmarks = data.bookmarks,
+            history = data.history,
+            downloads = data.downloads,
+            savedLogins = data.savedLogins,
+            installedExtensions = extSlice.installedExtensions,
+            isInstallingExtension = extSlice.isInstallingExtension,
+            isCheckingExtensionUpdates = extSlice.isCheckingExtensionUpdates,
+            isShredding = extSlice.isShredding,
+            isWebAppMode = core.isWebApp,
+            webAppTitle = core.webAppTitle,
+            pendingExtensionPrompt = extSlice.pendingExtensionPrompt,
+            activeExtensionPopup = extSlice.activeExtensionPopup,
+            contextMenuRequest = contextMenu,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = BrowserUiState(
+            tabsState = tabManager.state.value,
+            preferences = preferencesFlow.value,
+        ),
+    )
+
+    init {
+        syncPreferencesWithRuntime()
+        viewModelScope.launch {
+            // Wipe any private download files left behind by a prior crash or forced process kill.
+            DownloadExecutor.clearPrivateDownloads(appContext)
+            passwordVault.loadAll()
+            bookmarkRepository.migrateLegacyIfNeeded()
+            repository.loadAll()
+            DownloadExecutor.syncSystemDownloads(appContext, repository)
+        }
+        tabManager.state.value.activeSession?.let { session ->
+            extensionManager.attachDelegatesForSession(session)
+        }
+        refreshInstalledExtensions()
+    }
+
+    private fun syncPreferencesWithRuntime() {
+        viewModelScope.launch {
+            preferencesStore.preferencesFlow.collect { prefs ->
+                GeckoRuntimeProvider.updateHttpsOnly(appContext, prefs.httpsOnlyEnabled)
+                GeckoRuntimeProvider.updateDnsOverHttps(appContext, prefs.dohEnabled)
+                tabManager.setDarkReaderEnabled(prefs.darkReaderEnabled)
+            }
+        }
+    }
+
+    fun handleExternalUrl(
+        url: String,
+        standaloneWebApp: Boolean = false,
+        appTitle: String = "",
+    ) {
+        isWebAppMode.value = standaloneWebApp
+        webAppTitle.value = if (standaloneWebApp) appTitle else ""
+        val activeTab = tabManager.state.value.activeTab
+        if (activeTab != null && activeTab.isBlank) {
+            tabManager.loadUrl(url)
+        } else {
+            tabManager.createNewTab(initialUrl = url, isPrivate = false)
+        }
+    }
+
+    fun exitWebAppMode() {
+        isWebAppMode.value = false
+        webAppTitle.value = ""
+    }
+
+    fun exitFullScreen() {
+        tabManager.exitFullScreen()
+    }
+
+    fun recoverCrashedTab() {
+        tabManager.recoverCrashedTab()
+    }
+
+    fun dismissContextMenu() {
+        contextMenuRequest.value = null
+    }
+
+    fun openLinkInNewTab(url: String) {
+        contextMenuRequest.value = null
+        val isPrivate = tabManager.state.value.activeTab?.isPrivate == true
+        tabManager.createNewTab(initialUrl = url, isPrivate = isPrivate)
+    }
+
+    fun saveImageViaDownloadManager(imageUrl: String) {
+        contextMenuRequest.value = null
+        val activeTab = tabManager.state.value.activeTab
+        val isPrivate = activeTab?.isPrivate == true
+        val referer = activeTab?.url.orEmpty()
+        viewModelScope.launch {
+            val cookie = tabManager.queryCookiesForUrl(imageUrl, isPrivate)
+            val result = DownloadExecutor.enqueueImageDownload(
+                context = appContext,
+                imageUrl = imageUrl,
+                repository = repository,
+                cookie = cookie,
+                referer = referer,
+                isPrivate = isPrivate,
+                onPrivateProgress = { record -> upsertPrivateDownload(record) },
+            )
+            result.fold(
+                onSuccess = {
+                    emitMessage(appContext.getString(R.string.snackbar_image_download_started))
+                },
+                onFailure = {
+                    emitMessage(appContext.getString(R.string.snackbar_image_download_failed))
+                },
+            )
+        }
+    }
+
+    fun onOmniboxQueryChanged(query: String) {
+        suggestionJob?.cancel()
+        val isPrivate = tabManager.state.value.activeTab?.isPrivate == true
+        val suggestionsEnabled = preferencesFlow.value.searchSuggestionsEnabled
+        val trimmed = query.trim()
+
+        // Strictly disabled in Incognito mode or when turned off in Settings
+        if (isPrivate || !suggestionsEnabled || trimmed.length < 2) {
+            _omniboxSuggestions.value = emptyList()
+            return
+        }
+
+        val localMatches = SearchSuggestionProvider.buildLocalSuggestions(
+            query = trimmed,
+            bookmarks = bookmarksFlow.value,
+            history = repository.history.value,
+        )
+        _omniboxSuggestions.value = localMatches
+
+        val engine = preferencesFlow.value.searchEngine
+        suggestionJob = viewModelScope.launch {
+            delay(180L)
+            if (tabManager.state.value.activeTab?.isPrivate == true ||
+                !preferencesFlow.value.searchSuggestionsEnabled
+            ) {
+                _omniboxSuggestions.value = emptyList()
+                return@launch
+            }
+            val remoteMatches = SearchSuggestionProvider.fetchRemoteSuggestions(
+                query = trimmed,
+                searchEngine = engine,
+            )
+            if (tabManager.state.value.activeTab?.isPrivate == true ||
+                !preferencesFlow.value.searchSuggestionsEnabled
+            ) {
+                _omniboxSuggestions.value = emptyList()
+                return@launch
+            }
+            val seenTitles = localMatches.map { it.title.lowercase() }.toHashSet()
+            val dedupedRemote = remoteMatches.filter { seenTitles.add(it.title.lowercase()) }
+            _omniboxSuggestions.value = localMatches + dedupedRemote
+        }
+    }
+
+    fun clearOmniboxSuggestions() {
+        suggestionJob?.cancel()
+        suggestionJob = null
+        _omniboxSuggestions.value = emptyList()
+    }
+
+    fun submitOmnibox(input: String) {
+        clearOmniboxSuggestions()
+        tabManager.loadInput(input, preferencesFlow.value.searchEngine)
+    }
+
+    fun loadUrl(url: String) {
+        clearOmniboxSuggestions()
+        tabManager.loadUrl(url)
+    }
+
+    fun openUrlFromSheet(url: String) {
+        clearOmniboxSuggestions()
+        dismissModal()
+        tabManager.loadUrl(url)
+    }
+
+    fun goBack(): Boolean = tabManager.goBack()
+
+    fun goForward(): Boolean = tabManager.goForward()
+
+    fun reloadOrStop() {
+        tabManager.reloadOrStop()
+    }
+
+    fun createNewTab(isPrivate: Boolean = false) {
+        clearOmniboxSuggestions()
+        isWebAppMode.value = false
+        tabManager.createNewTab(isPrivate = isPrivate)
+        dismissModal()
+    }
+
+    fun selectTab(tabId: String) {
+        clearOmniboxSuggestions()
+        tabManager.selectTab(tabId)
+        dismissModal()
+    }
+
+    fun closeTab(tabId: String) {
+        clearOmniboxSuggestions()
+        tabManager.closeTab(tabId)
+    }
+
+    fun closeActiveTab() {
+        val activeId = tabManager.state.value.activeTabId ?: return
+        tabManager.closeTab(activeId)
+    }
+
+    fun closeActiveTabIfSecondary(): Boolean {
+        val state = tabManager.state.value
+        val activeId = state.activeTabId ?: return false
+        if (state.tabs.size > 1) {
+            tabManager.closeTab(activeId)
+            return true
+        }
+        return false
+    }
+
+    fun toggleDesktopMode() {
+        tabManager.toggleDesktopMode()
+    }
+
+    fun toggleViewSource() {
+        val toggled = tabManager.toggleViewSource()
+        if (!toggled) {
+            emitMessage(appContext.getString(R.string.snackbar_view_source_unavailable))
+        }
+        dismissModal()
+    }
+
+    fun toggleDarkReader() {
+        val next = !preferencesFlow.value.darkReaderEnabled
+        viewModelScope.launch {
+            preferencesStore.setDarkReaderEnabled(next)
+        }
+    }
+
+    fun toggleReadingMode() {
+        val toggled = tabManager.toggleReadingMode()
+        if (!toggled) {
+            emitMessage(appContext.getString(R.string.snackbar_page_required))
+        }
+        dismissModal()
+    }
+
+    fun openFindInPage() {
+        dismissModal()
+        if (!tabManager.openFindInPage()) {
+            emitMessage(appContext.getString(R.string.snackbar_page_required))
+        }
+    }
+
+    fun updateFindQuery(query: String) {
+        tabManager.findInPage(query, backwards = false)
+    }
+
+    fun findNext(backwards: Boolean) {
+        tabManager.findNextMatch(backwards = backwards)
+    }
+
+    fun closeFindInPage() {
+        tabManager.clearFindInPage()
+    }
+
+    fun toggleBookmarkForCurrentTab() {
+        val activeTab = tabManager.state.value.activeTab
+        if (activeTab == null || activeTab.isBlank) {
+            emitMessage(appContext.getString(R.string.snackbar_page_required))
+            return
+        }
+        viewModelScope.launch {
+            val added = bookmarkRepository.toggleBookmark(
+                title = activeTab.title,
+                url = activeTab.url,
+            )
+            emitMessage(
+                appContext.getString(
+                    if (added) R.string.snackbar_bookmark_added else R.string.snackbar_bookmark_removed,
+                ),
+            )
+        }
+    }
+
+    fun removeBookmark(id: String) {
+        viewModelScope.launch { bookmarkRepository.removeBookmark(id) }
+    }
+
+    fun exportBookmarksToUri(destinationUri: Uri) {
+        viewModelScope.launch {
+            val result = bookmarkRepository.exportToUri(destinationUri)
+            result.fold(
+                onSuccess = { count ->
+                    emitMessage(appContext.getString(R.string.snackbar_bookmarks_exported, count))
+                },
+                onFailure = {
+                    emitMessage(appContext.getString(R.string.snackbar_bookmarks_export_failed))
+                },
+            )
+        }
+    }
+
+    fun importBookmarksFromUri(sourceUri: Uri) {
+        viewModelScope.launch {
+            val result = bookmarkRepository.importFromUri(sourceUri)
+            result.fold(
+                onSuccess = { count ->
+                    if (count > 0) {
+                        emitMessage(appContext.getString(R.string.snackbar_bookmarks_imported, count))
+                    } else {
+                        emitMessage(appContext.getString(R.string.snackbar_bookmarks_import_none))
+                    }
+                },
+                onFailure = {
+                    emitMessage(appContext.getString(R.string.snackbar_bookmarks_import_failed))
+                },
+            )
+        }
+    }
+
+    fun removeHistoryEntry(id: String) {
+        viewModelScope.launch { repository.removeHistoryEntry(id) }
+    }
+
+    fun clearHistory() {
+        viewModelScope.launch {
+            repository.clearHistory()
+            emitMessage(appContext.getString(R.string.snackbar_history_cleared))
+        }
+    }
+
+    private fun startDownload(session: GeckoSession, response: WebResponse) {
+        val isPrivate = session.settings.usePrivateMode
+        var downloadJob: Job? = null
+        downloadJob = viewModelScope.launch {
+            try {
+                val result = DownloadExecutor.enqueueExternalResponse(
+                    context = appContext,
+                    session = session,
+                    response = response,
+                    repository = repository,
+                    cookieProvider = { url, privateSession ->
+                        tabManager.queryCookiesForUrl(url, privateSession)
+                    },
+                    onPrivateProgress = { record ->
+                        upsertPrivateDownload(record)
+                    },
+                )
+                result.fold(
+                    onSuccess = { record ->
+                        if (isPrivate) {
+                            emitMessage(
+                                appContext.getString(
+                                    R.string.snackbar_private_download_completed,
+                                    record.fileName,
+                                ),
+                            )
+                        } else {
+                            emitMessage(
+                                appContext.getString(R.string.snackbar_download_enqueued, record.fileName),
+                            )
+                            if (record.systemDownloadId >= 0L) {
+                                pollSystemDownloadStatus()
+                            }
+                        }
+                    },
+                    onFailure = { error ->
+                        if (error is CancellationException) return@fold
+                        val reason = error.localizedMessage ?: "Network error"
+                        emitMessage(appContext.getString(R.string.snackbar_download_failed, reason))
+                    },
+                )
+            } finally {
+                if (isPrivate) {
+                    downloadJob?.let { activePrivateDownloadJobs.remove(it) }
+                }
+            }
+        }
+        if (isPrivate) {
+            activePrivateDownloadJobs.add(downloadJob)
+        }
+    }
+
+    private fun upsertPrivateDownload(record: DownloadRecord) {
+        // Ignore late progress callbacks if all private tabs have already been closed.
+        if (tabManager.state.value.tabs.none { it.isPrivate }) return
+        _privateDownloads.update { current ->
+            val index = current.indexOfFirst { it.id == record.id }
+            if (index >= 0) {
+                current.toMutableList().apply { set(index, record) }
+            } else {
+                listOf(record) + current
+            }
+        }
+    }
+
+    private fun clearPrivateDownloadsSession() {
+        val jobsToCancel = activePrivateDownloadJobs.toList()
+        activePrivateDownloadJobs.clear()
+        jobsToCancel.forEach { it.cancel() }
+        _privateDownloads.value = emptyList()
+        viewModelScope.launch {
+            // Join cancelled streams before wiping the directory so no open stream writes after deletion.
+            jobsToCancel.forEach { runCatching { it.join() } }
+            DownloadExecutor.clearPrivateDownloads(appContext)
+        }
+    }
+
+    private fun pollSystemDownloadStatus() {
+        viewModelScope.launch {
+            repeat(10) {
+                delay(1_500L)
+                DownloadExecutor.syncSystemDownloads(appContext, repository)
+            }
+        }
+    }
+
+    fun openDownload(record: DownloadRecord) {
+        val opened = DownloadExecutor.openDownloadedFile(appContext, record)
+        if (!opened) {
+            emitMessage(appContext.getString(R.string.snackbar_download_open_failed))
+        }
+    }
+
+    fun shareDownload(record: DownloadRecord) {
+        val shared = DownloadExecutor.shareDownloadedFile(appContext, record)
+        if (!shared) {
+            emitMessage(appContext.getString(R.string.snackbar_download_share_failed))
+        }
+    }
+
+    fun pauseDownload(record: DownloadRecord) {
+        if (record.isPrivate) return
+        DownloadForegroundService.pause(appContext, record.id)
+    }
+
+    fun resumeDownload(record: DownloadRecord) {
+        if (record.isPrivate) return
+        viewModelScope.launch {
+            // Refresh session cookie from Gecko runtime so auth-gated resumed transfers succeed
+            // without ever persisting cookies on disk.
+            val cookie = tabManager.queryCookiesForUrl(record.url, isPrivate = false)
+            DownloadForegroundService.startOrResume(
+                context = appContext,
+                downloadId = record.id,
+                cookie = cookie,
+            )
+        }
+    }
+
+    fun cancelDownload(record: DownloadRecord) {
+        if (record.isPrivate) return
+        DownloadForegroundService.cancel(appContext, record.id)
+    }
+
+    fun retryDownload(record: DownloadRecord) {
+        if (record.isPrivate) return
+        viewModelScope.launch {
+            val cookie = tabManager.queryCookiesForUrl(record.url, isPrivate = false)
+            DownloadForegroundService.startOrResume(
+                context = appContext,
+                downloadId = record.id,
+                cookie = cookie,
+            )
+        }
+    }
+
+    fun removeDownload(id: String) {
+        val privateRecord = _privateDownloads.value.firstOrNull { it.id == id }
+        if (privateRecord != null) {
+            _privateDownloads.update { list -> list.filterNot { it.id == id } }
+            viewModelScope.launch {
+                DownloadExecutor.deletePrivateDownloadFile(appContext, privateRecord.fileName)
+            }
+            return
+        }
+        val normalRecord = repository.downloads.value.firstOrNull { it.id == id }
+        if (normalRecord != null) {
+            if (normalRecord.status == DownloadStatus.DOWNLOADING) {
+                DownloadForegroundService.cancel(appContext, id)
+            }
+            if (normalRecord.tempFilePath.isNotBlank()) {
+                runCatching { File(normalRecord.tempFilePath).delete() }
+            }
+        }
+        viewModelScope.launch { repository.removeDownload(id) }
+    }
+
+    fun clearDownloads() {
+        val finishedPrivate = _privateDownloads.value.filterNot { it.status == DownloadStatus.DOWNLOADING }
+        _privateDownloads.update { list -> list.filter { it.status == DownloadStatus.DOWNLOADING } }
+        viewModelScope.launch {
+            finishedPrivate.forEach { record ->
+                DownloadExecutor.deletePrivateDownloadFile(appContext, record.fileName)
+            }
+            repository.clearDownloads()
+        }
+    }
+
+    fun requestInstallCurrentSiteAsApp() {
+        val activeTab = tabManager.state.value.activeTab
+        if (activeTab == null || activeTab.isBlank) {
+            emitMessage(appContext.getString(R.string.snackbar_page_required))
+            return
+        }
+        activeModal.value = ActiveModal.INSTALL_WEBAPP
+    }
+
+    fun confirmInstallSiteAsApp(customName: String) {
+        val activeTab = tabManager.state.value.activeTab
+        activeModal.value = ActiveModal.NONE
+        if (activeTab == null || activeTab.isBlank) return
+
+        val requested = WebAppShortcutHelper.pinWebsiteAsApp(
+            context = appContext,
+            title = customName.ifBlank { activeTab.title },
+            url = activeTab.url,
+        )
+        emitMessage(
+            appContext.getString(
+                if (requested) R.string.snackbar_webapp_requested else R.string.snackbar_webapp_unsupported,
+            ),
+        )
+    }
+
+    fun openModal(modal: ActiveModal) {
+        activeModal.value = modal
+        if (modal == ActiveModal.SETTINGS || modal == ActiveModal.EXTENSIONS) {
+            refreshInstalledExtensions()
+        } else if (modal == ActiveModal.DOWNLOADS) {
+            viewModelScope.launch {
+                DownloadExecutor.syncSystemDownloads(appContext, repository)
+            }
+        }
+    }
+
+    fun dismissModal() {
+        activeModal.value = ActiveModal.NONE
+    }
+
+    fun selectSearchEngine(engine: SearchEngine) {
+        viewModelScope.launch {
+            preferencesStore.setSearchEngine(engine)
+        }
+    }
+
+    fun setSearchSuggestionsEnabled(enabled: Boolean) {
+        if (!enabled) {
+            clearOmniboxSuggestions()
+        }
+        viewModelScope.launch {
+            preferencesStore.setSearchSuggestionsEnabled(enabled)
+        }
+    }
+
+    fun setHttpsOnlyEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setHttpsOnlyEnabled(enabled)
+        }
+    }
+
+    fun setDohEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setDohEnabled(enabled)
+        }
+    }
+
+    fun setPasswordSavingEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setPasswordSavingEnabled(enabled)
+        }
+    }
+
+    fun confirmLoginSave(username: String, password: String) {
+        promptDelegate.confirmLoginSave(username, password)
+    }
+
+    fun dismissLoginSave() {
+        promptDelegate.dismissLoginSave()
+    }
+
+    fun confirmLoginSelect(option: Autocomplete.LoginSelectOption) {
+        promptDelegate.confirmLoginSelect(option)
+    }
+
+    fun dismissLoginSelect() {
+        promptDelegate.dismissLoginSelect()
+    }
+
+    fun updateSavedLogin(id: String, username: String, password: String) {
+        viewModelScope.launch {
+            passwordVault.updateLogin(id = id, username = username, password = password)
+            emitMessage(appContext.getString(R.string.snackbar_password_saved))
+        }
+    }
+
+    fun deleteSavedLogin(id: String) {
+        viewModelScope.launch {
+            passwordVault.deleteLogin(id)
+            emitMessage(appContext.getString(R.string.snackbar_password_deleted))
+        }
+    }
+
+    fun updateActiveSiteSettings(transform: (SiteSettings) -> SiteSettings) {
+        val activeTab = tabManager.state.value.activeTab ?: return
+        if (activeTab.isBlank) return
+        val current = preferencesFlow.value.siteSettingsFor(activeTab.url)
+        val updated = transform(current)
+        val needsReload = updated.javascriptEnabled != current.javascriptEnabled ||
+            updated.desktopMode != current.desktopMode ||
+            updated.trackingProtection != current.trackingProtection
+        viewModelScope.launch {
+            preferencesStore.updateSiteSettings(activeTab.url) { updated }
+            tabManager.applySiteSettingsForActiveTab(updated, reload = needsReload)
+        }
+    }
+
+    fun clearActiveSiteData() {
+        val activeTab = tabManager.state.value.activeTab ?: return
+        val host = BrowserPreferences.normalizeSiteHost(activeTab.url)
+        if (host.isEmpty()) return
+        dismissModal()
+        viewModelScope.launch {
+            val result = tabManager.clearSiteDataForHost(host)
+            if (result.isSuccess) {
+                emitMessage(appContext.getString(R.string.snackbar_site_data_cleared, host))
+                tabManager.reloadOrStop()
+            } else {
+                emitMessage(appContext.getString(R.string.snackbar_site_data_clear_failed))
+            }
+        }
+    }
+
+    fun confirmShredSessionData() {
+        if (isShredding.value) return
+        viewModelScope.launch {
+            clearOmniboxSuggestions()
+            clearPrivateDownloadsSession()
+            activeModal.value = ActiveModal.NONE
+            contextMenuRequest.value = null
+            extensionManager.closeActivePopup()
+            isWebAppMode.value = false
+            isShredding.value = true
+            repository.clearHistory()
+            val result = tabManager.shredAllData()
+            isShredding.value = false
+            if (result.isSuccess) {
+                emitMessage(appContext.getString(R.string.snackbar_shred_complete))
+            } else {
+                emitMessage(appContext.getString(R.string.snackbar_shred_failed))
+            }
+        }
+    }
+
+    fun openAmoStore() {
+        dismissModal()
+        extensionManager.closeActivePopup()
+        isWebAppMode.value = false
+        tabManager.createNewTab(
+            initialUrl = ExtensionManager.AMO_ANDROID_HOME_URL,
+            isPrivate = false,
+        )
+    }
+
+    fun installExtensionFromAmo(xpiUri: String) {
+        if (isInstallingExtension.value) return
+        viewModelScope.launch {
+            isInstallingExtension.value = true
+            emitMessage(appContext.getString(R.string.snackbar_ext_installing_amo))
+            val result = extensionManager.installFromUrl(
+                uri = xpiUri,
+                activeSession = tabManager.state.value.activeSession,
+            )
+            isInstallingExtension.value = false
+            result.fold(
+                onSuccess = { info ->
+                    emitMessage(appContext.getString(R.string.snackbar_ext_installed, info.name))
+                },
+                onFailure = { error ->
+                    val reason = error.localizedMessage ?: "Install cancelled"
+                    emitMessage(appContext.getString(R.string.snackbar_ext_failed, reason))
+                },
+            )
+        }
+    }
+
+    fun installExtensionFromUri(uri: Uri) {
+        if (isInstallingExtension.value) return
+        dismissModal()
+        viewModelScope.launch {
+            isInstallingExtension.value = true
+            emitMessage(appContext.getString(R.string.snackbar_ext_installing))
+            val result = extensionManager.installFromDocumentUri(
+                context = appContext,
+                documentUri = uri,
+                activeSession = tabManager.state.value.activeSession,
+            )
+            isInstallingExtension.value = false
+            result.fold(
+                onSuccess = { info ->
+                    emitMessage(appContext.getString(R.string.snackbar_ext_installed, info.name))
+                },
+                onFailure = { error ->
+                    val reason = error.localizedMessage ?: "Invalid package"
+                    emitMessage(appContext.getString(R.string.snackbar_ext_failed, reason))
+                },
+            )
+        }
+    }
+
+    fun openExtensionPopup(ext: ManagedExtension) {
+        dismissModal()
+        val triggered = extensionManager.triggerExtensionAction(ext)
+        if (!triggered) {
+            val optionsUrl = ext.optionsPageUrl
+            if (!optionsUrl.isNullOrBlank()) {
+                openExtensionOptions(optionsUrl)
+            } else {
+                emitMessage(appContext.getString(R.string.snackbar_ext_no_popup))
+            }
+        }
+    }
+
+    fun openExtensionOptions(optionsUrl: String) {
+        dismissModal()
+        extensionManager.closeActivePopup()
+        isWebAppMode.value = false
+        val isPrivate = tabManager.state.value.activeTab?.isPrivate == true
+        tabManager.createNewTab(initialUrl = optionsUrl, isPrivate = isPrivate)
+    }
+
+    fun closeExtensionPopup() {
+        extensionManager.closeActivePopup()
+    }
+
+    fun respondToExtensionPrompt(allow: Boolean) {
+        extensionManager.respondToPrompt(allow)
+    }
+
+    fun checkForExtensionUpdates() {
+        if (isCheckingExtensionUpdates.value) return
+        viewModelScope.launch {
+            isCheckingExtensionUpdates.value = true
+            try {
+                val summary = extensionManager.checkForUpdates(tabManager.state.value.activeSession)
+                val message = when {
+                    summary.checkedCount == 0 ->
+                        appContext.getString(R.string.snackbar_ext_updates_none_installed)
+                    summary.updatedCount > 0 ->
+                        appContext.getString(R.string.snackbar_ext_updates_applied, summary.updatedCount)
+                    summary.failedCount > 0 ->
+                        appContext.getString(R.string.snackbar_ext_updates_failed, summary.failedCount)
+                    else ->
+                        appContext.getString(R.string.snackbar_ext_updates_up_to_date)
+                }
+                emitMessage(message)
+            } finally {
+                isCheckingExtensionUpdates.value = false
+            }
+        }
+    }
+
+    fun setExtensionAllowedInPrivateBrowsing(info: ManagedExtension, allowed: Boolean) {
+        viewModelScope.launch {
+            val result = extensionManager.setAllowedInPrivateBrowsing(
+                extension = info.extension,
+                allowed = allowed,
+                activeSession = tabManager.state.value.activeSession,
+            )
+            if (result.isFailure) {
+                emitMessage(appContext.getString(R.string.snackbar_ext_private_toggle_failed))
+            }
+        }
+    }
+
+    fun uninstallExtension(info: ManagedExtension) {
+        viewModelScope.launch {
+            val result = extensionManager.uninstall(
+                extension = info.extension,
+                activeSession = tabManager.state.value.activeSession,
+            )
+            if (result.isSuccess) {
+                emitMessage(appContext.getString(R.string.snackbar_ext_removed, info.name))
+            }
+        }
+    }
+
+    fun refreshInstalledExtensions() {
+        viewModelScope.launch {
+            extensionManager.refreshInstalledExtensions(tabManager.state.value.activeSession)
+        }
+    }
+
+    fun emitMessage(message: String) {
+        _snackbarMessages.tryEmit(message)
+    }
+
+    override fun onCleared() {
+        clearOmniboxSuggestions()
+        extensionManager.release()
+        promptDelegate.dismissAll()
+        permissionDelegate.rejectAllPending()
+        tabManager.releaseActiveSession()
+        MediaPlaybackService.stop(appContext)
+        super.onCleared()
+    }
+}

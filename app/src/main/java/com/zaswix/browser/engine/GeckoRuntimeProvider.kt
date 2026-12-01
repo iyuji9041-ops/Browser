@@ -1,0 +1,82 @@
+package com.zaswix.browser.engine
+
+import android.content.Context
+import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoRuntimeSettings
+
+/**
+ * Thread-safe process-wide singleton managing the single GeckoRuntime instance.
+ * Configures Strict Enhanced Tracking Protection, HTTPS-Only mode, and DNS-over-HTTPS (DoH).
+ */
+object GeckoRuntimeProvider {
+
+    const val DEFAULT_DOH_URI = "https://mozilla.cloudflare-dns.com/dns-query"
+
+    @Volatile
+    private var runtimeInstance: GeckoRuntime? = null
+
+    /**
+     * Returns the active GeckoRuntime without creating one, allowing background workers to
+     * determine whether the browser UI has already initialized Gecko.
+     */
+    fun getOrNull(): GeckoRuntime? = runtimeInstance
+
+    fun getOrCreate(context: Context): GeckoRuntime {
+        runtimeInstance?.let { return it }
+        return synchronized(this) {
+            runtimeInstance ?: createRuntime(context.applicationContext).also {
+                runtimeInstance = it
+            }
+        }
+    }
+
+    private fun createRuntime(appContext: Context): GeckoRuntime {
+        val contentBlockingSettings = ContentBlocking.Settings.Builder()
+            .antiTracking(ContentBlocking.AntiTracking.STRICT)
+            .enhancedTrackingProtectionLevel(ContentBlocking.EtpLevel.STRICT)
+            .strictSocialTrackingProtection(true)
+            .cookieBehavior(ContentBlocking.CookieBehavior.ACCEPT_FIRST_PARTY_AND_ISOLATE_OTHERS)
+            .safeBrowsing(ContentBlocking.SafeBrowsing.DEFAULT)
+            .build()
+
+        val runtimeSettings = GeckoRuntimeSettings.Builder()
+            .contentBlocking(contentBlockingSettings)
+            .allowInsecureConnections(GeckoRuntimeSettings.HTTPS_ONLY)
+            .trustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_FIRST)
+            .trustedRecursiveResolverUri(DEFAULT_DOH_URI)
+            .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_DARK)
+            .automaticFontSizeAdjustment(true)
+            .aboutConfigEnabled(false)
+            .consoleOutput(false)
+            .javaScriptEnabled(true)
+            .webFontsEnabled(true)
+            // Enable Gecko login form detection so Autocomplete.StorageDelegate and PromptDelegate
+            // receive save/autofill callbacks (saving itself is gated by user settings and private mode).
+            .loginAutofillEnabled(true)
+            .build()
+
+        return GeckoRuntime.create(appContext, runtimeSettings)
+    }
+
+    fun updateHttpsOnly(context: Context, enabled: Boolean) {
+        val runtime = getOrCreate(context)
+        runtime.settings.setAllowInsecureConnections(
+            if (enabled) {
+                GeckoRuntimeSettings.HTTPS_ONLY
+            } else {
+                GeckoRuntimeSettings.ALLOW_ALL
+            },
+        )
+    }
+
+    fun updateDnsOverHttps(context: Context, enabled: Boolean) {
+        val runtime = getOrCreate(context)
+        if (enabled) {
+            runtime.settings.setTrustedRecursiveResolverUri(DEFAULT_DOH_URI)
+            runtime.settings.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_FIRST)
+        } else {
+            runtime.settings.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
+        }
+    }
+}

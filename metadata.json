@@ -1,0 +1,6 @@
+{
+  "name": "Zaswix Browser",
+  "description": "Fast, zero-bloat, privacy-first Android web browser powered by Mozilla GeckoView.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

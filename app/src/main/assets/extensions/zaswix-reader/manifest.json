@@ -1,0 +1,29 @@
+{
+  "manifest_version": 2,
+  "name": "Zaswix Page Tools",
+  "version": "1.1.0",
+  "description": "Internal Dark Reader, Reading Mode, and cookie bridge for Zaswix Browser.",
+  "incognito": "spanning",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "zaswix-reader@zaswix.browser"
+    }
+  },
+  "permissions": [
+    "geckoViewAddons",
+    "nativeMessaging",
+    "nativeMessagingFromContent",
+    "cookies",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }
+  ]
+}

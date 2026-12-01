@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <external-files-path
+        name="downloads"
+        path="Download/" />
+    <cache-path
+        name="cache_downloads"
+        path="downloads/" />
+    <!-- App-private storage for Incognito downloads so files stay hidden from public Downloads and MediaStore -->
+    <files-path
+        name="private_downloads"
+        path="private_downloads/" />
+</paths>
