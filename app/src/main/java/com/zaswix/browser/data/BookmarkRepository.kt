@@ -403,9 +403,9 @@ class BookmarkRepository(context: Context) {
         internal fun parseBookmarksNetscapeHtml(rawHtml: String): ParsedNetscapeHtml {
             if (rawHtml.isBlank()) return ParsedNetscapeHtml(emptyList(), 0)
 
-            val tokenRegex = Regex(
-                pattern = "(?is)<(/?)(dl|h3|a)\\b([^>]*)>(?:(.*?)</\\2>)?",
-            )
+            // Linear tag scanner so nested <DL> blocks never swallow inner <H3>/<A> tags and
+            // unclosed <H3>/<A>/<DT>/<p> tags in malformed HTML are closed gracefully.
+            val tagRegex = Regex("(?is)<(/?)(dl|h3|a)\\b([^>]*)>")
             val hrefRegex = Regex("(?is)\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))")
             val addDateRegex = Regex("(?is)\\badd_date\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))")
             val stripTagsRegex = Regex("<[^>]+>")
@@ -413,17 +413,75 @@ class BookmarkRepository(context: Context) {
             val folderStack = ArrayDeque<String>()
             var pendingFolder: String? = null
             var rootDlSeen = false
+            var openH3Start = -1
+            var openAnchorAttrs: String? = null
+            var openAnchorTextStart = -1
             val items = mutableListOf<BookmarkItem>()
             var skipped = 0
 
-            for (match in tokenRegex.findAll(rawHtml)) {
+            fun finalizeOpenH3(endOffset: Int) {
+                if (openH3Start in 0..endOffset) {
+                    val titleText = unescapeHtml(
+                        rawHtml.substring(openH3Start, endOffset).replace(stripTagsRegex, "").trim(),
+                    )
+                    if (titleText.isNotEmpty()) {
+                        pendingFolder = titleText
+                    }
+                }
+                openH3Start = -1
+            }
+
+            fun finalizeOpenAnchor(endOffset: Int) {
+                val attrs = openAnchorAttrs ?: return
+                openAnchorAttrs = null
+                val innerRaw = if (openAnchorTextStart in 0..endOffset) {
+                    rawHtml.substring(openAnchorTextStart, endOffset)
+                } else {
+                    ""
+                }
+                openAnchorTextStart = -1
+
+                val hrefMatch = hrefRegex.find(attrs)
+                val rawHref = hrefMatch?.let { m ->
+                    m.groupValues[1].ifEmpty { m.groupValues[2] }.ifEmpty { m.groupValues[3] }
+                }.orEmpty()
+                val decodedUrl = unescapeHtml(rawHref).trim()
+                if (isDisallowedBookmarkUrl(decodedUrl)) {
+                    skipped++
+                    return
+                }
+
+                val rawTitle = unescapeHtml(innerRaw.replace(stripTagsRegex, "").trim())
+                val addDateRaw = addDateRegex.find(attrs)?.let { m ->
+                    m.groupValues[1].ifEmpty { m.groupValues[2] }.ifEmpty { m.groupValues[3] }
+                }?.toLongOrNull()
+                val createdAt = when {
+                    addDateRaw == null || addDateRaw <= 0L -> System.currentTimeMillis()
+                    addDateRaw < 10_000_000_000L -> addDateRaw * 1000L
+                    else -> addDateRaw
+                }
+                val folder = folderStack.lastOrNull()?.takeIf { it.isNotBlank() } ?: DEFAULT_FOLDER
+                items.add(
+                    BookmarkItem(
+                        title = rawTitle.ifBlank { decodedUrl },
+                        url = decodedUrl,
+                        folder = folder,
+                        createdAt = createdAt,
+                    ),
+                )
+            }
+
+            for (match in tagRegex.findAll(rawHtml)) {
                 val isClosing = match.groupValues[1] == "/"
                 val tag = match.groupValues[2].lowercase()
                 val attrs = match.groupValues[3]
-                val innerRaw = match.groupValues[4]
+                val tagStart = match.range.first
+                val contentStart = match.range.last + 1
 
                 when (tag) {
                     "dl" -> {
+                        finalizeOpenH3(tagStart)
+                        finalizeOpenAnchor(tagStart)
                         if (!isClosing) {
                             if (!rootDlSeen) {
                                 rootDlSeen = true
@@ -442,51 +500,29 @@ class BookmarkRepository(context: Context) {
                     }
 
                     "h3" -> {
+                        finalizeOpenAnchor(tagStart)
                         if (!isClosing) {
-                            val titleText = unescapeHtml(
-                                innerRaw.replace(stripTagsRegex, "").trim(),
-                            )
-                            if (titleText.isNotEmpty()) {
-                                pendingFolder = titleText
-                            }
+                            finalizeOpenH3(tagStart)
+                            openH3Start = contentStart
+                        } else {
+                            finalizeOpenH3(tagStart)
                         }
                     }
 
                     "a" -> {
-                        if (isClosing) continue
-                        val hrefMatch = hrefRegex.find(attrs)
-                        val rawHref = hrefMatch?.let { m ->
-                            m.groupValues[1].ifEmpty { m.groupValues[2] }.ifEmpty { m.groupValues[3] }
-                        }.orEmpty()
-                        val decodedUrl = unescapeHtml(rawHref).trim()
-                        if (isDisallowedBookmarkUrl(decodedUrl)) {
-                            skipped++
-                            continue
+                        finalizeOpenH3(tagStart)
+                        if (!isClosing) {
+                            finalizeOpenAnchor(tagStart)
+                            openAnchorAttrs = attrs
+                            openAnchorTextStart = contentStart
+                        } else {
+                            finalizeOpenAnchor(tagStart)
                         }
-
-                        val rawTitle = unescapeHtml(
-                            innerRaw.replace(stripTagsRegex, "").trim(),
-                        )
-                        val addDateRaw = addDateRegex.find(attrs)?.let { m ->
-                            m.groupValues[1].ifEmpty { m.groupValues[2] }.ifEmpty { m.groupValues[3] }
-                        }?.toLongOrNull()
-                        val createdAt = when {
-                            addDateRaw == null || addDateRaw <= 0L -> System.currentTimeMillis()
-                            addDateRaw < 10_000_000_000L -> addDateRaw * 1000L
-                            else -> addDateRaw
-                        }
-                        val folder = folderStack.lastOrNull()?.takeIf { it.isNotBlank() } ?: DEFAULT_FOLDER
-                        items.add(
-                            BookmarkItem(
-                                title = rawTitle.ifBlank { decodedUrl },
-                                url = decodedUrl,
-                                folder = folder,
-                                createdAt = createdAt,
-                            ),
-                        )
                     }
                 }
             }
+            finalizeOpenH3(rawHtml.length)
+            finalizeOpenAnchor(rawHtml.length)
             return ParsedNetscapeHtml(items = items, skippedCount = skipped)
         }
 
