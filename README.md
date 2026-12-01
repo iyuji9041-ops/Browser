@@ -1,21 +1,32 @@
 # Zaswix Browser
 
+> **Current Release Stage: Alpha (`v1.0.0-alpha.1`)**
+> Zaswix Browser is currently published as an **Alpha pre-release** for real-device testing and personal dogfooding. Core browsing, downloads, encryption, and unit tests pass CI, while newly added features (media detection/HLS remuxing, deferred startup, crash recovery, and encrypted backups) are undergoing manual on-device verification before moving to Beta.
+
 A privacy-focused Android web browser built with **Kotlin**, **Jetpack Compose**, and **Mozilla GeckoView**.
+
+## Releases (Alpha)
+
+Pre-release APKs are built via GitHub Actions and published on the [GitHub Releases](https://github.com/iyuji9041-ops/Browser/releases) page:
+
+- **Latest Channel**: Alpha (`v1.0.0-alpha.1`) — marked as a pre-release (`--prerelease`).
+- **Signing Note**: Alpha builds are currently assembled from `assembleDebug` (`debugConfig` keystore in CI) because the upload release keystore stays offline outside repository secrets. Uninstall any conflicting-signature build before installing if switching signing keys.
+- **Triggering a New Alpha Release**: Push a tag matching `v*` (for example `v1.0.0-alpha.2`) to run `.github/workflows/release.yml`, execute unit tests, assemble the APK, and publish it to GitHub Releases.
 
 ## Features
 
-- **GeckoView Engine**: Strict Enhanced Tracking Protection (ETP), optional HTTPS-Only mode, DNS-over-HTTPS (DoH), and per-site permissions (JavaScript, popups, desktop mode, tracking protection).
-- **WebExtensions Support**: Install add-ons from Mozilla Add-ons (AMO) or local `.xpi` packages (e.g., uBlock Origin), with built-in Reading Mode and Dark Reader support.
-- **Tabs & Incognito**: Multi-tab management, tab crash recovery, private browsing sessions with ephemeral in-memory downloads, and one-tap **Shred Session Data**.
-- **Encrypted Password Vault**: Local AES-256-GCM password storage backed by Android Keystore, with corruption/unreadable-vault protection and biometric/device-credential gated autofill.
-- **Resumable Download Service**: Foreground download manager supporting HTTP Range pause/resume, `ETag`/`Last-Modified` (`If-Range`) validation, integrity verification, and Android 15 timeout handling.
-- **Bookmarks, History & Web Apps**: Searchable bookmarks with JSON import/export, browsing history, Find in Page, View Source, and home-screen web app shortcuts.
+- **GeckoView Engine**: Strict Enhanced Tracking Protection (ETP), optional HTTPS-Only mode, DNS-over-HTTPS (DoH), global and per-site text size scaling (`75%–200%`), Save as PDF, and per-site permissions (JavaScript, popups, desktop mode, tracking protection).
+- **WebExtensions & Reader Tools**: Install add-ons from Mozilla Add-ons (AMO) or local `.xpi` packages (e.g., uBlock Origin), built-in Dark Reader, View Source, Find in Page, and contextual Reader Mode button on readable articles.
+- **Media Detection & Downloader**: Built-in `zaswix-media` detector with a draggable edge-snapping download button, `DetectedMediaSheet` (quality selector, EME/DRM protection block, per-site hide), parallel HLS segment downloader with `AES-128` decryption and `MediaMuxer` `.mp4` remuxing (`.ts` fallback) saved to `Downloads/Zaswix`, plus `Settings > Media` autoplay (`Allow all` / `Block audible` / `Block all`) and background playback controls.
+- **Tabs, Groups & Incognito**: Multi-tab management with collapsible tab groups, LRU background memory trimming, deferred first-frame startup, content process crash recovery, native Incognito sessions with ephemeral in-memory downloads (`filesDir/private_downloads`), and one-tap **Shred Session Data**.
+- **Password Vault & Encrypted Backup**: Local Android Keystore AES-256-GCM password vault with corruption backup/lockout protection and biometric autofill, plus `Settings > Backup` passphrase-encrypted `.zsbk` export/import (`PBKDF2WithHmacSHA256` + `AES/GCM/NoPadding`) for bookmarks, settings, site settings, and optional logins.
+- **Resumable Download Service & Crash Reports**: Foreground downloader supporting HTTP Range pause/resume, `If-Range`, integrity checks, and Android 15 timeout handling, plus sanitized local crash logs (last 5 kept, no URLs/queries/credentials) with a startup share/dismiss prompt.
 
 ## Build Steps
 
 ### Prerequisites
 - JDK 21
-- Android SDK (compileSdk 36, minSdk 26, targetSdk 35)
+- Android SDK (`compileSdk 37`, `minSdk 26`, `targetSdk 35`)
 - Gradle 9.3.1 (or build via GitHub Actions CI in `.github/workflows/ci.yml`)
 
 ### Local / CI Commands
