@@ -13,6 +13,7 @@ import com.zaswix.browser.data.BrowserRepository
 import com.zaswix.browser.data.DownloadRecord
 import com.zaswix.browser.data.DownloadStatus
 import com.zaswix.browser.data.HistoryEntry
+import com.zaswix.browser.data.MediaDetectionRepository
 import com.zaswix.browser.data.PasswordVaultRepository
 import com.zaswix.browser.data.PrivacyPreferences
 import com.zaswix.browser.data.SavedLogin
@@ -154,6 +155,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private lateinit var extensionManager: ExtensionManager
 
+    private val mediaDetectionRepository: MediaDetectionRepository = MediaDetectionRepository(
+        cookieProvider = { url, isPrivate ->
+            tabManager.queryCookiesForUrl(url, isPrivate)
+        },
+        scope = viewModelScope,
+    )
+
     private val tabManager: TabManager = TabManager(
         appContext = appContext,
         runtime = runtime,
@@ -184,6 +192,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             clearPrivateDownloadsSession()
         },
         siteSettingsProvider = { urlOrHost -> preferencesFlow.value.siteSettingsFor(urlOrHost) },
+        onMediaDetected = { raw ->
+            mediaDetectionRepository.onCandidateDetected(raw)
+        },
+        onMediaPlaybackStarted = { tabId ->
+            mediaDetectionRepository.markPlaybackStarted(tabId)
+        },
+        onTabMediaCleared = { tabId ->
+            mediaDetectionRepository.clearTab(tabId)
+        },
     )
 
     private val extensionActionDelegate: ExtensionActionDelegate = ExtensionActionDelegate(
