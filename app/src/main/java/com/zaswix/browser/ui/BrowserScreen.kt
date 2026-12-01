@@ -113,6 +113,7 @@ fun BrowserScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val detectedMediaByTab by viewModel.detectedMediaByTab.collectAsStateWithLifecycle()
     val playbackStartedTabs by viewModel.playbackStartedTabs.collectAsStateWithLifecycle()
+    val pendingCrashReport by viewModel.pendingCrashReport.collectAsStateWithLifecycle()
     val omniboxSuggestions by viewModel.omniboxSuggestions.collectAsStateWithLifecycle()
     val activePrompt by viewModel.activePrompt.collectAsStateWithLifecycle()
     val pendingPopup by viewModel.pendingPopup.collectAsStateWithLifecycle()
@@ -323,6 +324,13 @@ fun BrowserScreen(
 
         if (!showWebViewport) {
             StartPage(modifier = Modifier.fillMaxSize())
+            if (!isFullScreen && activeTab != null && activeTab.crashState != TabCrashState.NONE) {
+                TabCrashRecoveryOverlay(
+                    crashState = activeTab.crashState,
+                    onReloadTab = { viewModel.recoverCrashedTab() },
+                    onCloseTab = { viewModel.closeActiveTab() },
+                )
+            }
         } else {
             val viewportModifier = Modifier
                 .fillMaxSize()
@@ -916,6 +924,46 @@ fun BrowserScreen(
             popup = activeExtPopup,
             onDismiss = { viewModel.closeExtensionPopup() },
             onOpenOptions = { optionsUrl -> viewModel.openExtensionOptions(optionsUrl) },
+        )
+    }
+
+    // Startup local crash report dialog (Share report / Dismiss -> deletes saved crash logs)
+    val crashReport = pendingCrashReport
+    if (!crashReport.isNullOrBlank()) {
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissCrashReport() },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            title = { Text(text = stringResource(R.string.crash_dialog_title)) },
+            text = { Text(text = stringResource(R.string.crash_dialog_message)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, context.getString(R.string.crash_dialog_title))
+                            putExtra(Intent.EXTRA_TEXT, crashReport)
+                        }
+                        runCatching {
+                            context.startActivity(
+                                Intent.createChooser(shareIntent, context.getString(R.string.crash_dialog_share)),
+                            )
+                        }
+                        viewModel.dismissCrashReport()
+                    },
+                ) {
+                    Text(text = stringResource(R.string.crash_dialog_share))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissCrashReport() }) {
+                    Text(
+                        text = stringResource(R.string.crash_dialog_dismiss),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
         )
     }
 

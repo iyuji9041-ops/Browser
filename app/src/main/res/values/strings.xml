@@ -292,6 +292,10 @@
     <string name="tab_killed_message">Android closed the background content process to conserve memory. Reload this tab to continue.</string>
     <string name="tab_reload_action">Reload Tab</string>
     <string name="tab_close_action">Close Tab</string>
+    <string name="crash_dialog_title">Zaswix closed unexpectedly last time</string>
+    <string name="crash_dialog_message">A local report without URLs, queries, titles, or credentials was saved. Share it or dismiss to delete the log.</string>
+    <string name="crash_dialog_share">Share report</string>
+    <string name="crash_dialog_dismiss">Dismiss</string>
 
     <!-- Media Playback Notification -->
     <string name="media_channel_name">Media Playback</string>

@@ -649,7 +649,9 @@ class TabManager(
 
     fun recoverCrashedTab() {
         val activeTab = _state.value.activeTab ?: return
-        val existingSession = currentSession
+        // Always close the terminated GeckoSession and spin up a fresh content process so a
+        // crashed/killed tab never stays stuck on a blank viewport.
+        closeCurrentSession(detachOnly = false)
         updateTab(activeTab.id) {
             it.copy(
                 crashState = TabCrashState.NONE,
@@ -658,17 +660,12 @@ class TabManager(
             )
         }
 
-        if (existingSession != null && existingSession.isOpen) {
-            existingSession.reload()
-        } else {
-            closeCurrentSession(detachOnly = false)
-            val freshSession = openSessionForTab(activeTab, restoreFromState = true)
-            _state.update { it.copy(activeSession = freshSession) }
-            if (activeTab.sessionState == null && !activeTab.isBlank) {
-                freshSession.loadUri(activeTab.url)
-            } else {
-                freshSession.reload()
-            }
+        val updatedTab = _state.value.tabs.firstOrNull { it.id == activeTab.id } ?: return
+        val hasRestorableState = !updatedTab.isBlank && updatedTab.sessionState != null
+        val freshSession = openSessionForTab(updatedTab, restoreFromState = hasRestorableState)
+        _state.update { it.copy(activeSession = freshSession) }
+        if (!updatedTab.isBlank && !hasRestorableState) {
+            freshSession.loadUri(updatedTab.url)
         }
     }
 
@@ -1203,6 +1200,9 @@ class TabManager(
             },
             onContextMenuRequested = onContextMenuRequested,
             onProcessTerminated = { id, crashState ->
+                if (currentSessionTabId == id) {
+                    activeMediaSessionDelegate?.release()
+                }
                 updateTab(id) { tab ->
                     tab.copy(
                         crashState = crashState,

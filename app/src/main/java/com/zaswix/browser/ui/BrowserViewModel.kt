@@ -46,10 +46,12 @@ import com.zaswix.browser.engine.TabManager
 import com.zaswix.browser.engine.TabsState
 import com.zaswix.browser.media.MediaPlaybackService
 import com.zaswix.browser.model.SearchEngine
+import com.zaswix.browser.util.CrashLogManager
 import com.zaswix.browser.util.DefaultBrowserHelper
 import com.zaswix.browser.util.IncomingIntentHelper
 import com.zaswix.browser.util.WebAppShortcutHelper
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -252,6 +254,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val webAppTitle = MutableStateFlow("")
     private val isDefaultBrowser = MutableStateFlow(DefaultBrowserHelper.isDefaultBrowser(appContext))
 
+    private val _pendingCrashReport = MutableStateFlow<String?>(null)
+    val pendingCrashReport: StateFlow<String?> = _pendingCrashReport.asStateFlow()
+
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
 
@@ -392,6 +397,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             repository.loadAll()
             DownloadExecutor.syncSystemDownloads(appContext, repository)
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            _pendingCrashReport.value = CrashLogManager.readLatestCrashReport(appContext)
+        }
         tabManager.state.value.activeSession?.let { session ->
             extensionManager.attachDelegatesForSession(session)
         }
@@ -410,6 +418,13 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshDefaultBrowserStatus() {
         isDefaultBrowser.value = DefaultBrowserHelper.isDefaultBrowser(appContext)
+    }
+
+    fun dismissCrashReport() {
+        _pendingCrashReport.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            CrashLogManager.clearCrashLogs(appContext)
+        }
     }
 
     fun handleIncomingIntent(intent: Intent?) {
