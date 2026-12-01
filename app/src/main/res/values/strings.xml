@@ -387,4 +387,25 @@
     <string name="snackbar_site_data_clear_failed">Unable to clear site data</string>
     <string name="extensions_recommended_section">Recommended</string>
     <string name="extensions_installed_badge">Installed</string>
+    <string name="settings_section_backup">Backup</string>
+    <string name="settings_backup_export_title">Export encrypted backup</string>
+    <string name="settings_backup_export_desc">Bookmarks, settings, site settings, and optional passwords in one encrypted file</string>
+    <string name="settings_backup_import_title">Import encrypted backup</string>
+    <string name="settings_backup_import_desc">Restore from an encrypted .zsbk backup archive</string>
+    <string name="backup_export_dialog_title">Encrypt Backup</string>
+    <string name="backup_import_dialog_title">Decrypt Backup</string>
+    <string name="backup_import_dialog_desc">Enter the passphrase used when creating this backup file.</string>
+    <string name="backup_passphrase_lost_warning">Warning: A lost passphrase cannot be recovered. Keep it somewhere safe.</string>
+    <string name="backup_passphrase_label">Passphrase</string>
+    <string name="backup_confirm_passphrase_label">Confirm passphrase</string>
+    <string name="backup_include_passwords">Include saved passwords (%1$d)</string>
+    <string name="backup_error_empty_passphrase">Enter a passphrase to encrypt your backup</string>
+    <string name="backup_error_passphrase_mismatch">Passphrases do not match</string>
+    <string name="backup_export_action">Choose file</string>
+    <string name="backup_import_action">Restore</string>
+    <string name="snackbar_backup_exported">Backup saved (%1$d bookmarks, %2$d site settings, %3$d logins)</string>
+    <string name="snackbar_backup_export_failed">Could not export backup</string>
+    <string name="snackbar_backup_imported">Restored %1$d bookmarks, %2$d site settings, %3$d logins</string>
+    <string name="snackbar_backup_imported_vault_locked">Restored %1$d bookmarks and settings (saved logins skipped: vault unreadable)</string>
+    <string name="snackbar_backup_import_failed">Incorrect passphrase or corrupted backup file</string>
 </resources>

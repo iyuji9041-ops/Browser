@@ -207,71 +207,94 @@ class BrowserPreferences(context: Context) {
         }
     }
 
-    private fun parseSiteSettingsMap(rawJson: String?): Map<String, SiteSettings> {
-        if (rawJson.isNullOrBlank()) return emptyMap()
-        return runCatching {
-            val root = JSONObject(rawJson)
-            buildMap {
-                val keys = root.keys()
-                while (keys.hasNext()) {
-                    val host = keys.next()
-                    val obj = root.optJSONObject(host) ?: continue
-                    put(
-                        host,
-                        SiteSettings(
-                            host = host,
-                            camera = parsePerm(obj.optString("camera"), SitePermissionSetting.ASK),
-                            microphone = parsePerm(obj.optString("microphone"), SitePermissionSetting.ASK),
-                            location = parsePerm(obj.optString("location"), SitePermissionSetting.ASK),
-                            notifications = parsePerm(obj.optString("notifications"), SitePermissionSetting.ASK),
-                            popups = parsePerm(obj.optString("popups"), SitePermissionSetting.BLOCK),
-                            desktopMode = if (obj.has("desktopMode") && !obj.isNull("desktopMode")) {
-                                obj.optBoolean("desktopMode")
-                            } else {
-                                null
-                            },
-                            javascriptEnabled = obj.optBoolean("javascriptEnabled", true),
-                            trackingProtection = parseEtp(obj.optString("trackingProtection")),
-                            hideMediaDownloadButton = obj.optBoolean("hideMediaDownloadButton", false),
-                        ),
-                    )
+    internal suspend fun restoreFromBackup(restored: PrivacyPreferences) {
+        dataStore.edit { prefs ->
+            prefs[Keys.SEARCH_ENGINE] = restored.searchEngine.id
+            prefs[Keys.HTTPS_ONLY] = restored.httpsOnlyEnabled
+            prefs[Keys.DOH_ENABLED] = restored.dohEnabled
+            prefs[Keys.DARK_READER] = restored.darkReaderEnabled
+            prefs[Keys.SEARCH_SUGGESTIONS] = restored.searchSuggestionsEnabled
+            prefs[Keys.PASSWORD_SAVING] = restored.passwordSavingEnabled
+            prefs[Keys.MEDIA_BUTTON_ENABLED] = restored.mediaDownloadButtonEnabled
+            prefs[Keys.MEDIA_BUTTON_AFTER_PLAYBACK] = restored.mediaButtonAfterPlaybackOnly
+            prefs[Keys.AUTOPLAY_POLICY] = restored.autoplayPolicy.id
+            prefs[Keys.BACKGROUND_PLAYBACK] = restored.backgroundPlaybackEnabled
+            val currentSiteMap = parseSiteSettingsMap(prefs[Keys.SITE_SETTINGS_JSON]).toMutableMap()
+            restored.siteSettingsByHost.forEach { (host, settings) ->
+                val cleanHost = normalizeSiteHost(host)
+                if (cleanHost.isNotEmpty()) {
+                    currentSiteMap[cleanHost] = settings.copy(host = cleanHost)
                 }
             }
-        }.getOrDefault(emptyMap())
-    }
-
-    private fun encodeSiteSettingsMap(map: Map<String, SiteSettings>): String {
-        val root = JSONObject()
-        map.forEach { (host, s) ->
-            val obj = JSONObject()
-                .put("camera", s.camera.name)
-                .put("microphone", s.microphone.name)
-                .put("location", s.location.name)
-                .put("notifications", s.notifications.name)
-                .put("popups", s.popups.name)
-                .put("javascriptEnabled", s.javascriptEnabled)
-                .put("trackingProtection", s.trackingProtection.name)
-                .put("hideMediaDownloadButton", s.hideMediaDownloadButton)
-            if (s.desktopMode != null) {
-                obj.put("desktopMode", s.desktopMode)
-            }
-            root.put(host, obj)
+            prefs[Keys.SITE_SETTINGS_JSON] = encodeSiteSettingsMap(currentSiteMap)
         }
-        return root.toString()
-    }
-
-    private fun parsePerm(value: String?, fallback: SitePermissionSetting): SitePermissionSetting {
-        if (value.isNullOrBlank()) return fallback
-        return runCatching { SitePermissionSetting.valueOf(value) }.getOrDefault(fallback)
-    }
-
-    private fun parseEtp(value: String?): SiteTrackingProtectionLevel {
-        if (value.isNullOrBlank()) return SiteTrackingProtectionLevel.STRICT
-        return runCatching { SiteTrackingProtectionLevel.valueOf(value) }
-            .getOrDefault(SiteTrackingProtectionLevel.STRICT)
     }
 
     companion object {
+        internal fun parseSiteSettingsMap(rawJson: String?): Map<String, SiteSettings> {
+            if (rawJson.isNullOrBlank()) return emptyMap()
+            return runCatching {
+                val root = JSONObject(rawJson)
+                buildMap {
+                    val keys = root.keys()
+                    while (keys.hasNext()) {
+                        val host = keys.next()
+                        val obj = root.optJSONObject(host) ?: continue
+                        put(
+                            host,
+                            SiteSettings(
+                                host = host,
+                                camera = parsePerm(obj.optString("camera"), SitePermissionSetting.ASK),
+                                microphone = parsePerm(obj.optString("microphone"), SitePermissionSetting.ASK),
+                                location = parsePerm(obj.optString("location"), SitePermissionSetting.ASK),
+                                notifications = parsePerm(obj.optString("notifications"), SitePermissionSetting.ASK),
+                                popups = parsePerm(obj.optString("popups"), SitePermissionSetting.BLOCK),
+                                desktopMode = if (obj.has("desktopMode") && !obj.isNull("desktopMode")) {
+                                    obj.optBoolean("desktopMode")
+                                } else {
+                                    null
+                                },
+                                javascriptEnabled = obj.optBoolean("javascriptEnabled", true),
+                                trackingProtection = parseEtp(obj.optString("trackingProtection")),
+                                hideMediaDownloadButton = obj.optBoolean("hideMediaDownloadButton", false),
+                            ),
+                        )
+                    }
+                }
+            }.getOrDefault(emptyMap())
+        }
+
+        internal fun encodeSiteSettingsMap(map: Map<String, SiteSettings>): String {
+            val root = JSONObject()
+            map.forEach { (host, s) ->
+                val obj = JSONObject()
+                    .put("camera", s.camera.name)
+                    .put("microphone", s.microphone.name)
+                    .put("location", s.location.name)
+                    .put("notifications", s.notifications.name)
+                    .put("popups", s.popups.name)
+                    .put("javascriptEnabled", s.javascriptEnabled)
+                    .put("trackingProtection", s.trackingProtection.name)
+                    .put("hideMediaDownloadButton", s.hideMediaDownloadButton)
+                if (s.desktopMode != null) {
+                    obj.put("desktopMode", s.desktopMode)
+                }
+                root.put(host, obj)
+            }
+            return root.toString()
+        }
+
+        private fun parsePerm(value: String?, fallback: SitePermissionSetting): SitePermissionSetting {
+            if (value.isNullOrBlank()) return fallback
+            return runCatching { SitePermissionSetting.valueOf(value) }.getOrDefault(fallback)
+        }
+
+        private fun parseEtp(value: String?): SiteTrackingProtectionLevel {
+            if (value.isNullOrBlank()) return SiteTrackingProtectionLevel.STRICT
+            return runCatching { SiteTrackingProtectionLevel.valueOf(value) }
+                .getOrDefault(SiteTrackingProtectionLevel.STRICT)
+        }
+
         fun normalizeSiteHost(urlOrHost: String): String {
             val trimmed = urlOrHost.trim()
             if (trimmed.isEmpty()) return ""

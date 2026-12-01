@@ -238,6 +238,62 @@ class PasswordVaultRepository internal constructor(
         }
     }
 
+    /**
+     * Merges restored logins from an encrypted backup in memory and persists a single atomic
+     * Keystore-encrypted write. Never logs or writes plaintext credentials.
+     */
+    suspend fun importLogins(candidates: List<SavedLogin>): Result<Int> = withContext(Dispatchers.IO) {
+        if (candidates.isEmpty()) return@withContext Result.success(0)
+        mutex.withLock {
+            if (!hasAttemptedLoad) {
+                loadFromDiskLocked()
+            }
+            if (_vaultState.value == VaultState.UNREADABLE) {
+                return@withContext Result.failure(IllegalStateException("Vault is unreadable; writes are blocked"))
+            }
+            val current = _logins.value.toMutableList()
+            var changed = 0
+            for (candidate in candidates) {
+                val origin = candidate.origin.trim()
+                if (origin.isEmpty() || candidate.password.isEmpty()) continue
+                val cleanUser = candidate.username.trim()
+                val existingIndex = current.indexOfFirst {
+                    hostExtractor(it.origin) == hostExtractor(origin) && it.username == cleanUser
+                }
+                if (existingIndex >= 0) {
+                    val existing = current[existingIndex]
+                    if (existing.password != candidate.password && candidate.updatedAt >= existing.updatedAt) {
+                        current[existingIndex] = existing.copy(
+                            password = candidate.password,
+                            formActionOrigin = candidate.formActionOrigin ?: existing.formActionOrigin,
+                            httpRealm = candidate.httpRealm ?: existing.httpRealm,
+                            updatedAt = candidate.updatedAt,
+                        )
+                        changed++
+                    }
+                } else {
+                    current.add(
+                        0,
+                        candidate.copy(
+                            id = candidate.id.ifBlank { UUID.randomUUID().toString() },
+                            origin = origin,
+                            username = cleanUser,
+                        ),
+                    )
+                    changed++
+                }
+            }
+            if (changed == 0) return@withContext Result.success(0)
+            val writeResult = writeEncryptedLoginsLocked(current)
+            if (writeResult.isSuccess) {
+                _logins.value = current
+                Result.success(changed)
+            } else {
+                Result.failure(writeResult.exceptionOrNull() ?: IllegalStateException("Could not write vault"))
+            }
+        }
+    }
+
     private fun loadFromDiskLocked() {
         hasAttemptedLoad = true
         when (val outcome = readEncryptedLoginsLocked()) {

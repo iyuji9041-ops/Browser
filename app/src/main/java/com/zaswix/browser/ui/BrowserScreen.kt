@@ -81,8 +81,10 @@ import com.zaswix.browser.ui.components.BookmarksSheet
 import com.zaswix.browser.ui.components.ContextMenuSheet
 import com.zaswix.browser.ui.components.DetectedMediaSheet
 import com.zaswix.browser.ui.components.DownloadsSheet
+import com.zaswix.browser.ui.components.ExportBackupPassphraseDialog
 import com.zaswix.browser.ui.components.ExtensionPopupSheet
 import com.zaswix.browser.ui.components.ExtensionPromptDialog
+import com.zaswix.browser.ui.components.ImportBackupPassphraseDialog
 import com.zaswix.browser.ui.components.ExtensionsSheet
 import com.zaswix.browser.ui.components.FindInPageBar
 import com.zaswix.browser.ui.components.FloatingBottomBar
@@ -222,6 +224,31 @@ fun BrowserScreen(
     ) { uri ->
         if (uri != null) {
             viewModel.importBookmarksHtmlFromUri(uri)
+        }
+    }
+
+    // Encrypted backup export/import transient UI state (never persisted to disk)
+    var showExportBackupDialog by remember { mutableStateOf(false) }
+    var pendingExportPassphrase by remember { mutableStateOf<String?>(null) }
+    var pendingExportIncludePasswords by remember { mutableStateOf(true) }
+    var pendingImportBackupUri by remember { mutableStateOf<android.net.Uri?>(null) }
+
+    val encryptedBackupExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/octet-stream"),
+    ) { uri ->
+        val pass = pendingExportPassphrase
+        val includePwd = pendingExportIncludePasswords
+        pendingExportPassphrase = null
+        if (uri != null && !pass.isNullOrEmpty()) {
+            viewModel.exportEncryptedBackup(uri, pass, includePwd)
+        }
+    }
+
+    val encryptedBackupImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            pendingImportBackupUri = uri
         }
     }
 
@@ -761,6 +788,8 @@ fun BrowserScreen(
                 onToggleMediaAfterPlayback = { viewModel.setMediaButtonAfterPlaybackOnly(it) },
                 onSelectAutoplayPolicy = { viewModel.setAutoplayPolicy(it) },
                 onToggleBackgroundPlayback = { viewModel.setBackgroundPlaybackEnabled(it) },
+                onExportEncryptedBackup = { showExportBackupDialog = true },
+                onImportEncryptedBackup = { encryptedBackupImportLauncher.launch(arrayOf("*/*")) },
                 onOpenPasswords = { viewModel.openModal(ActiveModal.PASSWORDS) },
                 onBrowseAmo = { viewModel.openAmoStore() },
                 onInstallExtension = { launchXpiPicker() },
@@ -1015,6 +1044,35 @@ fun BrowserScreen(
                 )
             },
             onDismiss = { viewModel.dismissLoginSelect() },
+        )
+    }
+
+    if (showExportBackupDialog) {
+        ExportBackupPassphraseDialog(
+            savedLoginsCount = uiState.savedLogins.size,
+            onDismiss = {
+                showExportBackupDialog = false
+                pendingExportPassphrase = null
+            },
+            onConfirm = { passphrase, includePasswords ->
+                showExportBackupDialog = false
+                pendingExportPassphrase = passphrase
+                pendingExportIncludePasswords = includePasswords
+                val stamp = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US)
+                    .format(java.util.Date())
+                encryptedBackupExportLauncher.launch("zaswix-backup-$stamp.zsbk")
+            },
+        )
+    }
+
+    val importUri = pendingImportBackupUri
+    if (importUri != null) {
+        ImportBackupPassphraseDialog(
+            onDismiss = { pendingImportBackupUri = null },
+            onConfirm = { passphrase ->
+                pendingImportBackupUri = null
+                viewModel.importEncryptedBackup(importUri, passphrase)
+            },
         )
     }
 }

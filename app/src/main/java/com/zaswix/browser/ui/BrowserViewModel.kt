@@ -12,6 +12,7 @@ import com.zaswix.browser.data.BrowserPreferences
 import com.zaswix.browser.data.BrowserRepository
 import com.zaswix.browser.data.DetectedMedia
 import com.zaswix.browser.data.DownloadRecord
+import com.zaswix.browser.data.EncryptedBackupManager
 import com.zaswix.browser.data.DownloadStatus
 import com.zaswix.browser.data.HistoryEntry
 import com.zaswix.browser.data.HlsVariant
@@ -469,6 +470,75 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun refreshDefaultBrowserStatus() {
         isDefaultBrowser.value = DefaultBrowserHelper.isDefaultBrowser(appContext)
+    }
+
+    fun exportEncryptedBackup(
+        targetUri: Uri,
+        passphrase: String,
+        includePasswords: Boolean,
+    ) {
+        ensureStartupDataLoadedAsync()
+        viewModelScope.launch {
+            val result = EncryptedBackupManager.exportToUri(
+                context = appContext,
+                targetUri = targetUri,
+                passphrase = passphrase,
+                includePasswords = includePasswords,
+                bookmarkRepository = bookmarkRepository,
+                preferencesStore = preferencesStore,
+                passwordVault = passwordVault,
+            )
+            result.fold(
+                onSuccess = { summary ->
+                    emitMessage(
+                        appContext.getString(
+                            R.string.snackbar_backup_exported,
+                            summary.bookmarksCount,
+                            summary.siteSettingsCount,
+                            summary.loginsCount,
+                        ),
+                    )
+                },
+                onFailure = {
+                    emitMessage(appContext.getString(R.string.snackbar_backup_export_failed))
+                },
+            )
+        }
+    }
+
+    fun importEncryptedBackup(sourceUri: Uri, passphrase: String) {
+        ensureStartupDataLoadedAsync()
+        viewModelScope.launch {
+            val result = EncryptedBackupManager.importFromUri(
+                context = appContext,
+                sourceUri = sourceUri,
+                passphrase = passphrase,
+                bookmarkRepository = bookmarkRepository,
+                preferencesStore = preferencesStore,
+                passwordVault = passwordVault,
+            )
+            result.fold(
+                onSuccess = { summary ->
+                    val message = if (summary.loginsSkippedVaultUnreadable) {
+                        appContext.getString(
+                            R.string.snackbar_backup_imported_vault_locked,
+                            summary.bookmarksImported,
+                        )
+                    } else {
+                        appContext.getString(
+                            R.string.snackbar_backup_imported,
+                            summary.bookmarksImported,
+                            summary.siteSettingsRestored,
+                            summary.loginsImported,
+                        )
+                    }
+                    emitMessage(message)
+                },
+                onFailure = {
+                    emitMessage(appContext.getString(R.string.snackbar_backup_import_failed))
+                },
+            )
+        }
     }
 
     fun dismissCrashReport() {

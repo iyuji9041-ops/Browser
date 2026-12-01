@@ -197,6 +197,33 @@ class BookmarkRepository(context: Context) {
         }
     }
 
+    suspend fun snapshotBookmarks(): List<BookmarkItem> = withContext(Dispatchers.IO) {
+        val raw = dataStore.data.first()[Keys.BOOKMARKS_JSON].orEmpty()
+        if (raw.isBlank()) emptyList() else parseBookmarksJson(raw)
+    }
+
+    suspend fun mergeBookmarks(candidates: List<BookmarkItem>): Int = withContext(Dispatchers.IO) {
+        if (candidates.isEmpty()) return@withContext 0
+        var importedCount = 0
+        dataStore.edit { prefs ->
+            val current = parseBookmarksJson(prefs[Keys.BOOKMARKS_JSON].orEmpty())
+            val existingUrls = current.mapTo(HashSet()) { normalizeBookmarkUrl(it.url) }
+            val additions = buildList {
+                for (candidate in candidates) {
+                    val key = normalizeBookmarkUrl(candidate.url)
+                    if (key.isNotEmpty() && existingUrls.add(key)) {
+                        add(candidate)
+                    }
+                }
+            }
+            importedCount = additions.size
+            if (additions.isNotEmpty()) {
+                prefs[Keys.BOOKMARKS_JSON] = serializeBookmarksJson(additions + current)
+            }
+        }
+        importedCount
+    }
+
     private fun readUriTextCapped(sourceUri: Uri, maxBytes: Long): String {
         val reportedSize = runCatching {
             appContext.contentResolver.openAssetFileDescriptor(sourceUri, "r")?.use { it.length }
