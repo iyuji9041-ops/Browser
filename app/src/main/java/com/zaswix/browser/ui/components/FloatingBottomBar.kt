@@ -90,6 +90,7 @@ fun FloatingBottomBar(
     onForward: () -> Unit,
     onSubmitUrl: (String) -> Unit,
     onOpenSiteSettings: () -> Unit,
+    onToggleReadingMode: () -> Unit = {},
     onToggleBookmark: () -> Unit,
     onOpenExtensions: () -> Unit,
     onOpenTabs: () -> Unit,
@@ -232,6 +233,7 @@ fun FloatingBottomBar(
                             onForward = onForward,
                             onTapOmnibox = { onEditingUrlChanged(true) },
                             onOpenSiteSettings = onOpenSiteSettings,
+                            onToggleReadingMode = onToggleReadingMode,
                             onToggleBookmark = onToggleBookmark,
                             onOpenExtensions = onOpenExtensions,
                             onOpenTabs = onOpenTabs,
@@ -433,6 +435,7 @@ private fun NavigationDockRow(
     onForward: () -> Unit,
     onTapOmnibox: () -> Unit,
     onOpenSiteSettings: () -> Unit,
+    onToggleReadingMode: () -> Unit = {},
     onToggleBookmark: () -> Unit,
     onOpenExtensions: () -> Unit,
     onOpenTabs: () -> Unit,
@@ -562,6 +565,25 @@ private fun NavigationDockRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (activeTab != null && !activeTab.isBlank && (activeTab.isReadable || activeTab.isReadingMode)) {
+                    IconButton(
+                        onClick = onToggleReadingMode,
+                        modifier = Modifier
+                            .size(32.dp)
+                            .testTag("omnibox_reader_mode_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MenuBook,
+                            contentDescription = stringResource(R.string.cd_reader_mode_toggle),
+                            tint = if (activeTab.isReadingMode) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.size(17.dp),
+                        )
+                    }
+                }
                 if (activeTab != null && !activeTab.isBlank) {
                     IconButton(
                         onClick = onToggleBookmark,

@@ -408,4 +408,17 @@
     <string name="snackbar_backup_imported">Restored %1$d bookmarks, %2$d site settings, %3$d logins</string>
     <string name="snackbar_backup_imported_vault_locked">Restored %1$d bookmarks and settings (saved logins skipped: vault unreadable)</string>
     <string name="snackbar_backup_import_failed">Incorrect passphrase or corrupted backup file</string>
+    <string name="tools_save_as_pdf">Save as PDF</string>
+    <string name="tools_save_as_pdf_desc">Export current page to Downloads as PDF</string>
+    <string name="snackbar_pdf_saved">Saved PDF: %1$s</string>
+    <string name="snackbar_pdf_save_failed">Could not save page as PDF</string>
+    <string name="settings_section_display">Display</string>
+    <string name="settings_text_size_title">Text size</string>
+    <string name="settings_text_size_desc">Adjust default webpage font scaling</string>
+    <string name="site_settings_text_size_title">Text size</string>
+    <string name="site_settings_text_size_default">Default (%1$d%%)</string>
+    <string name="text_size_reset">Reset</string>
+    <string name="cd_text_size_decrease">Decrease text size</string>
+    <string name="cd_text_size_increase">Increase text size</string>
+    <string name="cd_reader_mode_toggle">Toggle Reader Mode</string>
 </resources>

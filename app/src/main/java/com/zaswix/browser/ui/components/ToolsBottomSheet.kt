@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.FindInPage
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.InstallMobile
 import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
@@ -80,6 +81,7 @@ fun ToolsBottomSheet(
     onToggleReadingMode: () -> Unit,
     onToggleDesktopMode: () -> Unit,
     onToggleViewSource: () -> Unit,
+    onSaveAsPdf: () -> Unit = {},
     onInstallAsApp: () -> Unit,
     onInstallExtension: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -278,6 +280,18 @@ fun ToolsBottomSheet(
                         onClick = onOpenFindInPage,
                         isDestructive = false,
                         testTag = "tool_find_in_page",
+                    )
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant,
+                        thickness = 0.5.dp,
+                    )
+                    ToolActionRow(
+                        icon = Icons.Rounded.PictureAsPdf,
+                        title = stringResource(R.string.tools_save_as_pdf),
+                        subtitle = stringResource(R.string.tools_save_as_pdf_desc),
+                        onClick = onSaveAsPdf,
+                        isDestructive = false,
+                        testTag = "tool_save_as_pdf",
                     )
                     HorizontalDivider(
                         color = MaterialTheme.colorScheme.outlineVariant,

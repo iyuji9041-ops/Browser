@@ -13,12 +13,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -26,6 +30,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -50,6 +55,7 @@ fun SiteSettingsSheet(
     host: String,
     isSecure: Boolean,
     settings: SiteSettings,
+    globalTextSizePercent: Int = 100,
     effectiveDesktopMode: Boolean,
     onUpdateSettings: ((SiteSettings) -> SiteSettings) -> Unit,
     onClearSiteData: () -> Unit,
@@ -200,6 +206,24 @@ fun SiteSettingsSheet(
                         selected = settings.trackingProtection,
                         onSelect = { level ->
                             onUpdateSettings { it.copy(trackingProtection = level) }
+                        },
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                    val effectiveTextSize = settings.textSizePercent ?: globalTextSizePercent
+                    TextSizeControlRow(
+                        title = stringResource(R.string.site_settings_text_size_title),
+                        subtitle = if (settings.textSizePercent == null) {
+                            stringResource(R.string.site_settings_text_size_default, globalTextSizePercent)
+                        } else {
+                            null
+                        },
+                        currentPercent = effectiveTextSize,
+                        canReset = settings.textSizePercent != null,
+                        onChangePercent = { next ->
+                            onUpdateSettings { it.copy(textSizePercent = next.coerceIn(75, 200)) }
+                        },
+                        onReset = {
+                            onUpdateSettings { it.copy(textSizePercent = null) }
                         },
                     )
                 }
@@ -416,5 +440,77 @@ private fun SiteToggleRow(
                 uncheckedBorderColor = MaterialTheme.colorScheme.outline,
             ),
         )
+    }
+}
+
+@Composable
+internal fun TextSizeControlRow(
+    title: String,
+    subtitle: String?,
+    currentPercent: Int,
+    canReset: Boolean,
+    onChangePercent: (Int) -> Unit,
+    onReset: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        if (canReset) {
+            TextButton(onClick = onReset) {
+                Text(
+                    text = stringResource(R.string.text_size_reset),
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        }
+        IconButton(
+            enabled = currentPercent > 75,
+            onClick = { onChangePercent((currentPercent - 10).coerceAtLeast(75)) },
+            modifier = Modifier
+                .size(34.dp)
+                .testTag("text_size_decrease_button"),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Remove,
+                contentDescription = stringResource(R.string.cd_text_size_decrease),
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Text(
+            text = "$currentPercent%",
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        IconButton(
+            enabled = currentPercent < 200,
+            onClick = { onChangePercent((currentPercent + 10).coerceAtMost(200)) },
+            modifier = Modifier
+                .size(34.dp)
+                .testTag("text_size_increase_button"),
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Add,
+                contentDescription = stringResource(R.string.cd_text_size_increase),
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }

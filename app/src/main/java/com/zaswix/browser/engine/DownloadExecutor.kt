@@ -483,6 +483,78 @@ object DownloadExecutor {
         }
     }
 
+    suspend fun savePdfStream(
+        context: Context,
+        title: String,
+        pageUrl: String,
+        pdfStream: InputStream,
+        isPrivate: Boolean,
+        repository: BrowserRepository,
+        onPrivateProgress: (DownloadRecord) -> Unit = {},
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val fileName = resolveDetectedMediaFileName(
+                title = title.ifBlank { "page" },
+                url = pageUrl,
+                mimeType = "application/pdf",
+            )
+            val (uri, outputStream, actualName) = if (isPrivate) {
+                val (u, stream, targetFile) = openPrivateDestinationStream(context, fileName)
+                Triple(u, stream, targetFile.name)
+            } else {
+                val (u, stream) = openDestinationStream(context, fileName, "application/pdf")
+                Triple(u, stream, fileName)
+            }
+
+            var copied = 0L
+            try {
+                pdfStream.use { input ->
+                    outputStream.use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            ensureActive()
+                            val n = input.read(buf)
+                            if (n == -1) break
+                            output.write(buf, 0, n)
+                            copied += n
+                        }
+                        output.flush()
+                    }
+                }
+            } catch (e: Throwable) {
+                if (!isPrivate && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    runCatching { context.applicationContext.contentResolver.delete(uri, null, null) }
+                }
+                throw e
+            }
+
+            if (!isPrivate && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val doneValues = ContentValues().apply {
+                    put(MediaStore.Downloads.IS_PENDING, 0)
+                }
+                context.applicationContext.contentResolver.update(uri, doneValues, null, null)
+            }
+
+            val record = DownloadRecord(
+                id = UUID.randomUUID().toString(),
+                fileName = actualName,
+                url = pageUrl,
+                mimeType = "application/pdf",
+                contentUri = uri.toString(),
+                bytesDownloaded = copied,
+                totalBytes = copied,
+                status = DownloadStatus.COMPLETED,
+                isPrivate = isPrivate,
+            )
+            if (isPrivate) {
+                onPrivateProgress(record)
+            } else {
+                repository.upsertDownload(record, persistImmediately = true)
+            }
+            actualName
+        }
+    }
+
     private suspend fun streamPrivateHttpFile(
         context: Context,
         url: String,

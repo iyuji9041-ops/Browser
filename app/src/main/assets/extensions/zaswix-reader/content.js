@@ -302,6 +302,40 @@
     document.documentElement.style.overflow = "hidden";
   }
 
+  function isPageReadable() {
+    if (!document.body) return false;
+    const scheme = (window.location && window.location.protocol || "").toLowerCase();
+    if (scheme !== "http:" && scheme !== "https:") return false;
+    const ct = (document.contentType || "").toLowerCase();
+    if (ct.startsWith("image/") || ct.startsWith("video/") || ct.startsWith("audio/") || ct === "application/pdf") {
+      return false;
+    }
+    const candidate = findBestContentNode();
+    if (!candidate) return false;
+    const text = (candidate.innerText || "").trim();
+    if (text.length < 350) return false;
+    const paragraphs = candidate.querySelectorAll("p");
+    let meaningfulParagraphs = 0;
+    for (const p of paragraphs) {
+      if ((p.innerText || "").trim().length >= 40) {
+        meaningfulParagraphs++;
+        if (meaningfulParagraphs >= 2) return true;
+      }
+    }
+    return candidate.tagName === "ARTICLE" && text.length >= 450;
+  }
+
+  let nativePort = null;
+
+  function reportReadability() {
+    if (!nativePort) return;
+    try {
+      nativePort.postMessage({ type: "READABILITY", readable: isPageReadable() });
+    } catch (_) {
+      // Ignore disconnected port
+    }
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     if (darkReaderEnabled) {
       applyDarkReader(true);
@@ -309,11 +343,13 @@
     if (readingModeEnabled) {
       applyReaderMode(true);
     }
+    reportReadability();
+    setTimeout(reportReadability, 450);
   });
 
   try {
-    const port = browser.runtime.connectNative("zaswix_page_tools");
-    port.onMessage.addListener((message) => {
+    nativePort = browser.runtime.connectNative("zaswix_page_tools");
+    nativePort.onMessage.addListener((message) => {
       if (!message || typeof message !== "object") return;
       if (message.type === "APPLY_STATE") {
         applyDarkReader(Boolean(message.darkReader));
@@ -324,7 +360,8 @@
         applyReaderMode(Boolean(message.enabled));
       }
     });
-    port.postMessage({ type: "READY" });
+    nativePort.postMessage({ type: "READY" });
+    reportReadability();
   } catch (_) {
     // Native messaging unavailable on restricted internal documents such as about:blank
   }

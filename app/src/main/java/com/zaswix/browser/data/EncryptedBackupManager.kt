@@ -253,6 +253,7 @@ object EncryptedBackupManager {
             .put("mediaButtonAfterPlaybackOnly", preferences.mediaButtonAfterPlaybackOnly)
             .put("autoplayPolicy", preferences.autoplayPolicy.id)
             .put("backgroundPlaybackEnabled", preferences.backgroundPlaybackEnabled)
+            .put("textSizePercent", preferences.textSizePercent)
 
         val bookmarksArray = JSONArray()
         bookmarks.forEach { item ->
@@ -317,6 +318,7 @@ object EncryptedBackupManager {
             mediaButtonAfterPlaybackOnly = prefsObj.optBoolean("mediaButtonAfterPlaybackOnly", false),
             autoplayPolicy = AutoplayPolicy.fromId(prefsObj.optString("autoplayPolicy")),
             backgroundPlaybackEnabled = prefsObj.optBoolean("backgroundPlaybackEnabled", true),
+            textSizePercent = prefsObj.optInt("textSizePercent", 100).coerceIn(75, 200),
             siteSettingsByHost = siteSettings,
         )
 

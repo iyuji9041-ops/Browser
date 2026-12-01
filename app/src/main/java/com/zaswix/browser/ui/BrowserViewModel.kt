@@ -216,6 +216,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             clearPrivateDownloadsSession()
         },
         siteSettingsProvider = { urlOrHost -> preferencesFlow.value.siteSettingsFor(urlOrHost) },
+        globalTextSizeProvider = { preferencesFlow.value.textSizePercent },
         onMediaDetected = { raw ->
             mediaDetectionRepository.onCandidateDetected(raw)
         },
@@ -422,6 +423,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             rt.autocompleteStorageDelegate = autocompleteDelegate
             GeckoRuntimeProvider.updateHttpsOnly(appContext, preferencesFlow.value.httpsOnlyEnabled)
             GeckoRuntimeProvider.updateDnsOverHttps(appContext, preferencesFlow.value.dohEnabled)
+            tabManager.applyTextSizeForActiveTab()
             DownloadForegroundService.registerCookieBridge { url ->
                 tabManager.queryCookiesForUrl(url, isPrivate = false)
             }
@@ -464,6 +466,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 GeckoRuntimeProvider.updateHttpsOnly(appContext, prefs.httpsOnlyEnabled)
                 GeckoRuntimeProvider.updateDnsOverHttps(appContext, prefs.dohEnabled)
                 tabManager.setDarkReaderEnabled(prefs.darkReaderEnabled)
+                tabManager.applyTextSizeForActiveTab()
             }
         }
     }
@@ -1192,6 +1195,49 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setBackgroundPlaybackEnabled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesStore.setBackgroundPlaybackEnabled(enabled)
+        }
+    }
+
+    fun setGlobalTextSizePercent(percent: Int) {
+        viewModelScope.launch {
+            preferencesStore.setTextSizePercent(percent)
+            tabManager.applyTextSizeForActiveTab()
+        }
+    }
+
+    fun saveActivePageAsPdf() {
+        val activeTab = tabManager.state.value.activeTab ?: return
+        if (activeTab.isBlank) return
+        dismissModal()
+        viewModelScope.launch {
+            val streamResult = tabManager.saveActivePageAsPdf()
+            val stream = streamResult.getOrNull()
+            if (stream == null) {
+                emitMessage(appContext.getString(R.string.snackbar_pdf_save_failed))
+                return@launch
+            }
+            val savedResult = DownloadExecutor.savePdfStream(
+                context = appContext,
+                title = activeTab.title,
+                pageUrl = activeTab.url,
+                pdfStream = stream,
+                isPrivate = activeTab.isPrivate,
+                repository = repository,
+                onPrivateProgress = { record -> upsertPrivateDownload(record) },
+            )
+            savedResult.fold(
+                onSuccess = { name ->
+                    val res = if (activeTab.isPrivate) {
+                        R.string.snackbar_private_download_completed
+                    } else {
+                        R.string.snackbar_pdf_saved
+                    }
+                    emitMessage(appContext.getString(res, name))
+                },
+                onFailure = {
+                    emitMessage(appContext.getString(R.string.snackbar_pdf_save_failed))
+                },
+            )
         }
     }
 

@@ -60,7 +60,7 @@ object GeckoRuntimeProvider {
     }
 
     fun updateHttpsOnly(context: Context, enabled: Boolean) {
-        val runtime = getOrCreate(context)
+        val runtime = getOrNull() ?: return
         runtime.settings.setAllowInsecureConnections(
             if (enabled) {
                 GeckoRuntimeSettings.HTTPS_ONLY
@@ -71,12 +71,24 @@ object GeckoRuntimeProvider {
     }
 
     fun updateDnsOverHttps(context: Context, enabled: Boolean) {
-        val runtime = getOrCreate(context)
+        val runtime = getOrNull() ?: return
         if (enabled) {
             runtime.settings.setTrustedRecursiveResolverUri(DEFAULT_DOH_URI)
             runtime.settings.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_FIRST)
         } else {
             runtime.settings.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
+        }
+    }
+
+    fun updateFontSizePercent(percent: Int) {
+        val runtime = getOrNull() ?: return
+        val clamped = percent.coerceIn(75, 200)
+        if (clamped == 100) {
+            runtime.settings.setAutomaticFontSizeAdjustment(true)
+            runtime.settings.setFontSizeFactor(1.0f)
+        } else {
+            runtime.settings.setAutomaticFontSizeAdjustment(false)
+            runtime.settings.setFontSizeFactor(clamped / 100f)
         }
     }
 }

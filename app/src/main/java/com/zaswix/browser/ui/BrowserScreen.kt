@@ -562,6 +562,7 @@ fun BrowserScreen(
                             viewModel.clearOmniboxSuggestions()
                             viewModel.openModal(ActiveModal.SITE_SETTINGS)
                         },
+                        onToggleReadingMode = { viewModel.toggleReadingMode() },
                         onToggleBookmark = { viewModel.toggleBookmarkForCurrentTab() },
                         onOpenExtensions = {
                             isEditingUrl = false
@@ -661,6 +662,7 @@ fun BrowserScreen(
                 onToggleReadingMode = { viewModel.toggleReadingMode() },
                 onToggleDesktopMode = { viewModel.toggleDesktopMode() },
                 onToggleViewSource = { viewModel.toggleViewSource() },
+                onSaveAsPdf = { viewModel.saveActivePageAsPdf() },
                 onInstallAsApp = { viewModel.requestInstallCurrentSiteAsApp() },
                 onInstallExtension = { launchXpiPicker() },
                 onOpenSettings = { viewModel.openModal(ActiveModal.SETTINGS) },
@@ -784,6 +786,7 @@ fun BrowserScreen(
                 onToggleSearchSuggestions = { viewModel.setSearchSuggestionsEnabled(it) },
                 onToggleHttpsOnly = { viewModel.setHttpsOnlyEnabled(it) },
                 onToggleDoh = { viewModel.setDohEnabled(it) },
+                onChangeGlobalTextSizePercent = { viewModel.setGlobalTextSizePercent(it) },
                 onToggleMediaDownloadButton = { viewModel.setMediaDownloadButtonEnabled(it) },
                 onToggleMediaAfterPlayback = { viewModel.setMediaButtonAfterPlaybackOnly(it) },
                 onSelectAutoplayPolicy = { viewModel.setAutoplayPolicy(it) },
@@ -819,6 +822,7 @@ fun BrowserScreen(
                     host = host,
                     isSecure = activeTab.isSecure,
                     settings = siteSettings,
+                    globalTextSizePercent = uiState.preferences.textSizePercent,
                     effectiveDesktopMode = siteSettings.desktopMode ?: activeTab.isDesktopMode,
                     onUpdateSettings = { transform -> viewModel.updateActiveSiteSettings(transform) },
                     onClearSiteData = { viewModel.clearActiveSiteData() },

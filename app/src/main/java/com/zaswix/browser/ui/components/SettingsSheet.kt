@@ -59,6 +59,7 @@ fun SettingsSheet(
     onToggleSearchSuggestions: (Boolean) -> Unit,
     onToggleHttpsOnly: (Boolean) -> Unit,
     onToggleDoh: (Boolean) -> Unit,
+    onChangeGlobalTextSizePercent: (Int) -> Unit = {},
     onToggleMediaDownloadButton: (Boolean) -> Unit = {},
     onToggleMediaAfterPlayback: (Boolean) -> Unit = {},
     onSelectAutoplayPolicy: (AutoplayPolicy) -> Unit = {},
@@ -314,6 +315,31 @@ fun SettingsSheet(
                             testTag = "settings_doh_switch",
                         )
                     }
+                }
+            }
+
+            // Display & Accessibility
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_section_display).uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    TextSizeControlRow(
+                        title = stringResource(R.string.settings_text_size_title),
+                        subtitle = stringResource(R.string.settings_text_size_desc),
+                        currentPercent = preferences.textSizePercent,
+                        canReset = preferences.textSizePercent != 100,
+                        onChangePercent = onChangeGlobalTextSizePercent,
+                        onReset = { onChangeGlobalTextSizePercent(100) },
+                    )
                 }
             }
 

@@ -55,6 +55,7 @@ data class SiteSettings(
     val javascriptEnabled: Boolean = true,
     val trackingProtection: SiteTrackingProtectionLevel = SiteTrackingProtectionLevel.STRICT,
     val hideMediaDownloadButton: Boolean = false,
+    val textSizePercent: Int? = null,
 )
 
 data class PrivacyPreferences(
@@ -70,6 +71,7 @@ data class PrivacyPreferences(
     val mediaButtonVerticalFraction: Float = 0.72f,
     val autoplayPolicy: AutoplayPolicy = AutoplayPolicy.BLOCK_AUDIBLE,
     val backgroundPlaybackEnabled: Boolean = true,
+    val textSizePercent: Int = 100,
     val siteSettingsByHost: Map<String, SiteSettings> = emptyMap(),
 ) {
     fun siteSettingsFor(urlOrHost: String): SiteSettings {
@@ -95,6 +97,7 @@ class BrowserPreferences(context: Context) {
         val MEDIA_BUTTON_Y_FRACTION = floatPreferencesKey("media_button_vertical_fraction")
         val AUTOPLAY_POLICY = stringPreferencesKey("media_autoplay_policy")
         val BACKGROUND_PLAYBACK = booleanPreferencesKey("media_background_playback")
+        val TEXT_SIZE_PERCENT = androidx.datastore.preferences.core.intPreferencesKey("global_text_size_percent")
         val SITE_SETTINGS_JSON = stringPreferencesKey("site_settings_json")
     }
 
@@ -112,6 +115,7 @@ class BrowserPreferences(context: Context) {
             mediaButtonVerticalFraction = (prefs[Keys.MEDIA_BUTTON_Y_FRACTION] ?: 0.72f).coerceIn(0.12f, 0.85f),
             autoplayPolicy = AutoplayPolicy.fromId(prefs[Keys.AUTOPLAY_POLICY]),
             backgroundPlaybackEnabled = prefs[Keys.BACKGROUND_PLAYBACK] ?: true,
+            textSizePercent = (prefs[Keys.TEXT_SIZE_PERCENT] ?: 100).coerceIn(75, 200),
             siteSettingsByHost = parseSiteSettingsMap(prefs[Keys.SITE_SETTINGS_JSON]),
         )
     }
@@ -161,6 +165,12 @@ class BrowserPreferences(context: Context) {
     suspend fun setBackgroundPlaybackEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.BACKGROUND_PLAYBACK] = enabled
+        }
+    }
+
+    suspend fun setTextSizePercent(percent: Int) {
+        dataStore.edit { prefs ->
+            prefs[Keys.TEXT_SIZE_PERCENT] = percent.coerceIn(75, 200)
         }
     }
 
@@ -219,6 +229,7 @@ class BrowserPreferences(context: Context) {
             prefs[Keys.MEDIA_BUTTON_AFTER_PLAYBACK] = restored.mediaButtonAfterPlaybackOnly
             prefs[Keys.AUTOPLAY_POLICY] = restored.autoplayPolicy.id
             prefs[Keys.BACKGROUND_PLAYBACK] = restored.backgroundPlaybackEnabled
+            prefs[Keys.TEXT_SIZE_PERCENT] = restored.textSizePercent.coerceIn(75, 200)
             val currentSiteMap = parseSiteSettingsMap(prefs[Keys.SITE_SETTINGS_JSON]).toMutableMap()
             restored.siteSettingsByHost.forEach { (host, settings) ->
                 val cleanHost = normalizeSiteHost(host)
@@ -257,6 +268,11 @@ class BrowserPreferences(context: Context) {
                                 javascriptEnabled = obj.optBoolean("javascriptEnabled", true),
                                 trackingProtection = parseEtp(obj.optString("trackingProtection")),
                                 hideMediaDownloadButton = obj.optBoolean("hideMediaDownloadButton", false),
+                                textSizePercent = if (obj.has("textSizePercent") && !obj.isNull("textSizePercent")) {
+                                    obj.optInt("textSizePercent").coerceIn(75, 200)
+                                } else {
+                                    null
+                                },
                             ),
                         )
                     }
@@ -278,6 +294,9 @@ class BrowserPreferences(context: Context) {
                     .put("hideMediaDownloadButton", s.hideMediaDownloadButton)
                 if (s.desktopMode != null) {
                     obj.put("desktopMode", s.desktopMode)
+                }
+                if (s.textSizePercent != null) {
+                    obj.put("textSizePercent", s.textSizePercent.coerceIn(75, 200))
                 }
                 root.put(host, obj)
             }

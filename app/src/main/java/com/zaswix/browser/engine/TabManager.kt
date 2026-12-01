@@ -45,6 +45,7 @@ data class BrowserTab(
     val isViewSource: Boolean = false,
     val isPrivate: Boolean = false,
     val isReadingMode: Boolean = false,
+    val isReadable: Boolean = false,
     val groupId: String? = null,
     val sessionState: GeckoSession.SessionState? = null,
     val isHibernated: Boolean = false,
@@ -113,6 +114,7 @@ class TabManager(
     private val onSessionDetached: (GeckoSession) -> Unit = {},
     private val onLastPrivateTabClosed: () -> Unit = {},
     private val siteSettingsProvider: (urlOrHost: String) -> SiteSettings = { SiteSettings(host = it) },
+    private val globalTextSizeProvider: () -> Int = { 100 },
     private val onMediaDetected: (RawDetectedMedia) -> Unit = {},
     private val onMediaPlaybackStarted: (tabId: String) -> Unit = {},
     private val onTabMediaCleared: (tabId: String) -> Unit = {},
@@ -218,8 +220,10 @@ class TabManager(
                 if (extension != null) {
                     builtInPageToolsExtension = extension
                     attachCookieBridgeMessageDelegate(extension)
-                    currentSession?.let { session ->
-                        attachPageToolsMessageDelegate(session, extension)
+                    val session = currentSession
+                    val activeTabId = currentSessionTabId
+                    if (session != null && activeTabId != null) {
+                        attachPageToolsMessageDelegate(session, extension, activeTabId)
                     }
                 }
             },
@@ -433,7 +437,7 @@ class TabManager(
         val nextSession = GeckoSession(settings)
         attachAllDelegates(nextSession, newTab.id)
         builtInPageToolsExtension?.let { ext ->
-            attachPageToolsMessageDelegate(nextSession, ext)
+            attachPageToolsMessageDelegate(nextSession, ext, newTab.id)
         }
         builtInMediaExtension?.let { ext ->
             attachMediaDetectorMessageDelegate(nextSession, ext, newTab.id)
@@ -721,6 +725,7 @@ class TabManager(
                 url = url,
                 isViewSource = isSource,
                 isReadingMode = false,
+                isReadable = false,
                 crashState = TabCrashState.NONE,
                 isSecure = OmniboxInputParser.isSecureUrl(url),
                 isLoading = !url.equals(OmniboxInputParser.BLANK_URL, ignoreCase = true),
@@ -743,6 +748,45 @@ class TabManager(
         applyResolvedSiteSettings(session, activeTab.id, settings)
         if (reload && !activeTab.isBlank) {
             session.reload()
+        }
+    }
+
+    fun applyTextSizeForActiveTab() {
+        val activeTab = _state.value.activeTab
+        val settings = if (activeTab != null && !activeTab.isBlank) {
+            siteSettingsProvider(activeTab.url)
+        } else {
+            SiteSettings()
+        }
+        val effectivePercent = settings.textSizePercent ?: globalTextSizeProvider()
+        GeckoRuntimeProvider.updateFontSizePercent(effectivePercent)
+    }
+
+    suspend fun saveActivePageAsPdf(): Result<java.io.InputStream> {
+        val session = currentSession ?: return Result.failure(IllegalStateException("No active tab"))
+        val activeTab = _state.value.activeTab
+        if (activeTab == null || activeTab.isBlank) {
+            return Result.failure(IllegalStateException("Nothing to save on a blank tab"))
+        }
+        return suspendCancellableCoroutine { continuation ->
+            session.saveAsPdf().accept(
+                { stream ->
+                    if (continuation.isActive) {
+                        if (stream != null) {
+                            continuation.resume(Result.success(stream))
+                        } else {
+                            continuation.resume(Result.failure(IllegalStateException("PDF unavailable")))
+                        }
+                    }
+                },
+                { error ->
+                    if (continuation.isActive) {
+                        continuation.resume(
+                            Result.failure(error ?: IllegalStateException("Failed to generate PDF")),
+                        )
+                    }
+                },
+            )
         }
     }
 
@@ -813,6 +857,8 @@ class TabManager(
             }
             updateTab(tabId) { it.copy(isDesktopMode = desktopOverride) }
         }
+        val effectivePercent = siteSettings.textSizePercent ?: globalTextSizeProvider()
+        GeckoRuntimeProvider.updateFontSizePercent(effectivePercent)
     }
 
     fun goBack(): Boolean {
@@ -1110,11 +1156,14 @@ class TabManager(
         val session = GeckoSession(settings)
         attachAllDelegates(session, tab.id)
         builtInPageToolsExtension?.let { ext ->
-            attachPageToolsMessageDelegate(session, ext)
+            attachPageToolsMessageDelegate(session, ext, tab.id)
         }
         builtInMediaExtension?.let { ext ->
             attachMediaDetectorMessageDelegate(session, ext, tab.id)
         }
+        GeckoRuntimeProvider.updateFontSizePercent(
+            siteSettings.textSizePercent ?: globalTextSizeProvider(),
+        )
         session.open(runtime)
         session.userAgent.accept({ ua ->
             if (!ua.isNullOrBlank()) {
@@ -1139,6 +1188,7 @@ class TabManager(
     private fun attachPageToolsMessageDelegate(
         session: GeckoSession,
         extension: WebExtension,
+        tabId: String,
     ) {
         session.webExtensionController.setMessageDelegate(
             extension,
@@ -1147,7 +1197,13 @@ class TabManager(
                     activePageToolsPort = port
                     port.setDelegate(object : WebExtension.PortDelegate {
                         override fun onPortMessage(message: Any, port: WebExtension.Port) {
-                            syncCurrentPageToolsState(port)
+                            val json = message as? JSONObject
+                            if (json?.optString("type") == "READABILITY") {
+                                val readable = json.optBoolean("readable", false)
+                                updateTab(tabId) { it.copy(isReadable = readable) }
+                            } else {
+                                syncCurrentPageToolsState(port)
+                            }
                         }
 
                         override fun onDisconnect(port: WebExtension.Port) {
@@ -1392,6 +1448,7 @@ class TabManager(
                         isLoading = !url.equals(OmniboxInputParser.BLANK_URL, ignoreCase = true),
                         progress = 10,
                         crashState = TabCrashState.NONE,
+                        isReadable = false,
                         isViewSource = OmniboxInputParser.isViewSourceUrl(url),
                         isSecure = OmniboxInputParser.isSecureUrl(url),
                     )
