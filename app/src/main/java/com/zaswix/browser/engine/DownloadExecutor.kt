@@ -345,16 +345,120 @@ object DownloadExecutor {
                 }
             }
 
+        val record = DownloadRecord(
+            id = UUID.randomUUID().toString(),
+            fileName = fileName,
+            url = imageUrl,
+            mimeType = mimeType,
+            referer = referer,
+            status = DownloadStatus.DOWNLOADING,
+            isPrivate = false,
+        )
+        repository.upsertDownload(record)
+        DownloadForegroundService.startOrResume(
+            context = context.applicationContext,
+            downloadId = record.id,
+            cookie = cookie,
+        )
+        fileName
+    }
+
+    suspend fun enqueueDetectedMediaDownload(
+        context: Context,
+        media: com.zaswix.browser.data.DetectedMedia,
+        targetUrl: String,
+        repository: BrowserRepository,
+        cookie: String? = null,
+        onPrivateProgress: (DownloadRecord) -> Unit = {},
+    ): Result<String> {
+        // Direct HTTP(S) media download; HLS/DASH segmented pipeline is added in Part D.
+        return runCatching {
+            val mimeType = media.contentType.ifBlank {
+                when (media.mediaType) {
+                    com.zaswix.browser.data.DetectedMediaType.MP4 -> "video/mp4"
+                    com.zaswix.browser.data.DetectedMediaType.MP3 -> "audio/mpeg"
+                    com.zaswix.browser.data.DetectedMediaType.AUDIO -> "audio/mp4"
+                    else -> "video/mp4"
+                }
+            }
+            val safeTitle = media.title
+                .replace(Regex("[^a-zA-Z0-9._ -]"), "_")
+                .trim('.', ' ')
+                .take(80)
+            val fileName = resolveFileName(
+                url = targetUrl,
+                contentDisposition = if (safeTitle.isNotBlank()) "attachment; filename=\"$safeTitle\"" else null,
+                mimeType = mimeType,
+            )
+
+            if (media.isPrivate) {
+                return@runCatching withContext(Dispatchers.IO) {
+                    val downloadId = UUID.randomUUID().toString()
+                    var record = DownloadRecord(
+                        id = downloadId,
+                        fileName = fileName,
+                        url = targetUrl,
+                        mimeType = mimeType,
+                        status = DownloadStatus.DOWNLOADING,
+                        isPrivate = true,
+                    )
+                    onPrivateProgress(record)
+                    val conn = (java.net.URL(targetUrl).openConnection() as java.net.HttpURLConnection).apply {
+                        connectTimeout = 15_000
+                        readTimeout = 20_000
+                        setRequestProperty("Accept-Encoding", "identity")
+                        if (media.userAgent.isNotBlank()) setRequestProperty("User-Agent", media.userAgent)
+                        if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+                        if (media.referer.isNotBlank()) setRequestProperty("Referer", media.referer)
+                    }
+                    try {
+                        val (uri, outStream, targetFile) = openPrivateDestinationStream(context, fileName)
+                        var copied = 0L
+                        conn.inputStream.use { input ->
+                            outStream.use { output ->
+                                val buf = ByteArray(16 * 1024)
+                                while (true) {
+                                    ensureActive()
+                                    val n = input.read(buf)
+                                    if (n == -1) break
+                                    output.write(buf, 0, n)
+                                    copied += n
+                                }
+                                output.flush()
+                            }
+                        }
+                        record = record.copy(
+                            fileName = targetFile.name,
+                            contentUri = uri.toString(),
+                            bytesDownloaded = copied,
+                            totalBytes = copied,
+                            status = DownloadStatus.COMPLETED,
+                        )
+                        onPrivateProgress(record)
+                        targetFile.name
+                    } catch (e: Throwable) {
+                        if (e !is CancellationException) {
+                            onPrivateProgress(record.copy(status = DownloadStatus.FAILED))
+                        }
+                        throw e
+                    } finally {
+                        runCatching { conn.disconnect() }
+                    }
+                }
+            }
+
             val record = DownloadRecord(
                 id = UUID.randomUUID().toString(),
                 fileName = fileName,
-                url = imageUrl,
+                url = targetUrl,
                 mimeType = mimeType,
-                referer = referer,
+                userAgent = media.userAgent,
+                referer = media.referer,
+                totalBytes = media.contentLength,
                 status = DownloadStatus.DOWNLOADING,
                 isPrivate = false,
             )
-            repository.upsertDownload(record)
+            repository.upsertDownload(record, persistImmediately = true)
             DownloadForegroundService.startOrResume(
                 context = context.applicationContext,
                 downloadId = record.id,
@@ -362,6 +466,7 @@ object DownloadExecutor {
             )
             fileName
         }
+    }
     }
 
     private suspend fun resolveSessionUserAgent(session: GeckoSession): String? {

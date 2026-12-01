@@ -6,6 +6,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.zaswix.browser.model.SearchEngine
@@ -40,6 +41,7 @@ data class SiteSettings(
     val desktopMode: Boolean? = null,
     val javascriptEnabled: Boolean = true,
     val trackingProtection: SiteTrackingProtectionLevel = SiteTrackingProtectionLevel.STRICT,
+    val hideMediaDownloadButton: Boolean = false,
 )
 
 data class PrivacyPreferences(
@@ -49,6 +51,10 @@ data class PrivacyPreferences(
     val darkReaderEnabled: Boolean = false,
     val searchSuggestionsEnabled: Boolean = true,
     val passwordSavingEnabled: Boolean = true,
+    val mediaDownloadButtonEnabled: Boolean = true,
+    val mediaButtonAfterPlaybackOnly: Boolean = false,
+    val mediaButtonSnapRight: Boolean = true,
+    val mediaButtonVerticalFraction: Float = 0.72f,
     val siteSettingsByHost: Map<String, SiteSettings> = emptyMap(),
 ) {
     fun siteSettingsFor(urlOrHost: String): SiteSettings {
@@ -68,6 +74,10 @@ class BrowserPreferences(context: Context) {
         val DARK_READER = booleanPreferencesKey("dark_reader_enabled")
         val SEARCH_SUGGESTIONS = booleanPreferencesKey("search_suggestions_enabled")
         val PASSWORD_SAVING = booleanPreferencesKey("password_saving_enabled")
+        val MEDIA_BUTTON_ENABLED = booleanPreferencesKey("media_download_button_enabled")
+        val MEDIA_BUTTON_AFTER_PLAYBACK = booleanPreferencesKey("media_button_after_playback_only")
+        val MEDIA_BUTTON_SNAP_RIGHT = booleanPreferencesKey("media_button_snap_right")
+        val MEDIA_BUTTON_Y_FRACTION = floatPreferencesKey("media_button_vertical_fraction")
         val SITE_SETTINGS_JSON = stringPreferencesKey("site_settings_json")
     }
 
@@ -79,6 +89,10 @@ class BrowserPreferences(context: Context) {
             darkReaderEnabled = prefs[Keys.DARK_READER] ?: false,
             searchSuggestionsEnabled = prefs[Keys.SEARCH_SUGGESTIONS] ?: true,
             passwordSavingEnabled = prefs[Keys.PASSWORD_SAVING] ?: true,
+            mediaDownloadButtonEnabled = prefs[Keys.MEDIA_BUTTON_ENABLED] ?: true,
+            mediaButtonAfterPlaybackOnly = prefs[Keys.MEDIA_BUTTON_AFTER_PLAYBACK] ?: false,
+            mediaButtonSnapRight = prefs[Keys.MEDIA_BUTTON_SNAP_RIGHT] ?: true,
+            mediaButtonVerticalFraction = (prefs[Keys.MEDIA_BUTTON_Y_FRACTION] ?: 0.72f).coerceIn(0.12f, 0.85f),
             siteSettingsByHost = parseSiteSettingsMap(prefs[Keys.SITE_SETTINGS_JSON]),
         )
     }
@@ -116,6 +130,25 @@ class BrowserPreferences(context: Context) {
     suspend fun setPasswordSavingEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.PASSWORD_SAVING] = enabled
+        }
+    }
+
+    suspend fun setMediaDownloadButtonEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.MEDIA_BUTTON_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setMediaButtonAfterPlaybackOnly(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[Keys.MEDIA_BUTTON_AFTER_PLAYBACK] = enabled
+        }
+    }
+
+    suspend fun setMediaButtonPosition(snapRight: Boolean, verticalFraction: Float) {
+        dataStore.edit { prefs ->
+            prefs[Keys.MEDIA_BUTTON_SNAP_RIGHT] = snapRight
+            prefs[Keys.MEDIA_BUTTON_Y_FRACTION] = verticalFraction.coerceIn(0.12f, 0.85f)
         }
     }
 
@@ -168,6 +201,7 @@ class BrowserPreferences(context: Context) {
                             },
                             javascriptEnabled = obj.optBoolean("javascriptEnabled", true),
                             trackingProtection = parseEtp(obj.optString("trackingProtection")),
+                            hideMediaDownloadButton = obj.optBoolean("hideMediaDownloadButton", false),
                         ),
                     )
                 }
@@ -186,6 +220,7 @@ class BrowserPreferences(context: Context) {
                 .put("popups", s.popups.name)
                 .put("javascriptEnabled", s.javascriptEnabled)
                 .put("trackingProtection", s.trackingProtection.name)
+                .put("hideMediaDownloadButton", s.hideMediaDownloadButton)
             if (s.desktopMode != null) {
                 obj.put("desktopMode", s.desktopMode)
             }

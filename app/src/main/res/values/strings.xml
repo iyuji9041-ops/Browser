@@ -301,6 +301,21 @@
     <string name="media_action_stop">Stop</string>
     <string name="media_default_title">Playing Media</string>
     <string name="cd_zaswix_logo">Zaswix logo</string>
+    <string name="detected_media_sheet_title">Detected Media</string>
+    <string name="detected_media_empty">No downloadable media detected on this page.</string>
+    <string name="detected_media_download">Download</string>
+    <string name="detected_media_copy_link">Copy link</string>
+    <string name="detected_media_open_tab">Open in new tab</string>
+    <string name="detected_media_protected">Protected content, cannot be downloaded</string>
+    <string name="detected_media_quality_label">Quality</string>
+    <string name="detected_media_size_unknown">Stream</string>
+    <string name="cd_floating_media_download">Download media on page</string>
+    <string name="snackbar_media_button_hidden_site">Download button hidden for %1$s</string>
+    <string name="settings_section_media">Media</string>
+    <string name="settings_media_button_title">Show video download button</string>
+    <string name="settings_media_button_desc">Show a floating download button when downloadable media is detected</string>
+    <string name="settings_media_after_playback_title">Show only after playback starts</string>
+    <string name="settings_media_after_playback_desc">Wait until video or audio starts playing before showing the button</string>
 
     <!-- Password Manager & Autofill -->
     <string name="settings_section_passwords">Passwords &amp; Autofill</string>

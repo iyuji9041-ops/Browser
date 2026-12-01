@@ -10,9 +10,11 @@ import com.zaswix.browser.data.BookmarkItem
 import com.zaswix.browser.data.BookmarkRepository
 import com.zaswix.browser.data.BrowserPreferences
 import com.zaswix.browser.data.BrowserRepository
+import com.zaswix.browser.data.DetectedMedia
 import com.zaswix.browser.data.DownloadRecord
 import com.zaswix.browser.data.DownloadStatus
 import com.zaswix.browser.data.HistoryEntry
+import com.zaswix.browser.data.HlsVariant
 import com.zaswix.browser.data.MediaDetectionRepository
 import com.zaswix.browser.data.PasswordVaultRepository
 import com.zaswix.browser.data.PrivacyPreferences
@@ -80,6 +82,7 @@ enum class ActiveModal {
     SITE_SETTINGS,
     SHRED_CONFIRM,
     INSTALL_WEBAPP,
+    DETECTED_MEDIA,
 }
 
 data class BrowserUiState(
@@ -161,6 +164,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         },
         scope = viewModelScope,
     )
+
+    val detectedMediaByTab: StateFlow<Map<String, List<DetectedMedia>>> = mediaDetectionRepository.mediaByTab
+    val playbackStartedTabs: StateFlow<Set<String>> = mediaDetectionRepository.playbackStartedTabs
 
     private val tabManager: TabManager = TabManager(
         appContext = appContext,
@@ -1024,6 +1030,62 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun setPasswordSavingEnabled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesStore.setPasswordSavingEnabled(enabled)
+        }
+    }
+
+    fun setMediaDownloadButtonEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setMediaDownloadButtonEnabled(enabled)
+        }
+    }
+
+    fun setMediaButtonAfterPlaybackOnly(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setMediaButtonAfterPlaybackOnly(enabled)
+        }
+    }
+
+    fun saveMediaButtonPosition(snapRight: Boolean, verticalFraction: Float) {
+        viewModelScope.launch {
+            preferencesStore.setMediaButtonPosition(snapRight, verticalFraction)
+        }
+    }
+
+    fun hideMediaButtonForCurrentSite() {
+        val activeTab = tabManager.state.value.activeTab ?: return
+        val host = BrowserPreferences.normalizeSiteHost(activeTab.url)
+        if (host.isEmpty()) return
+        viewModelScope.launch {
+            preferencesStore.updateSiteSettings(activeTab.url) { it.copy(hideMediaDownloadButton = true) }
+            emitMessage(appContext.getString(R.string.snackbar_media_button_hidden_site, host))
+        }
+    }
+
+    fun downloadDetectedMedia(media: DetectedMedia, variant: HlsVariant? = null) {
+        if (!media.isDownloadable) return
+        val targetUrl = variant?.url ?: media.url
+        dismissModal()
+        viewModelScope.launch {
+            val cookie = tabManager.queryCookiesForUrl(targetUrl, media.isPrivate)
+            val result = DownloadExecutor.enqueueDetectedMediaDownload(
+                context = appContext,
+                media = media,
+                targetUrl = targetUrl,
+                repository = repository,
+                cookie = cookie,
+                onPrivateProgress = { record ->
+                    upsertPrivateDownload(record)
+                },
+            )
+            result.fold(
+                onSuccess = { name ->
+                    emitMessage(appContext.getString(R.string.snackbar_download_enqueued, name))
+                },
+                onFailure = { error ->
+                    val reason = error.localizedMessage ?: "Download failed"
+                    emitMessage(appContext.getString(R.string.snackbar_download_failed, reason))
+                },
+            )
         }
     }
 

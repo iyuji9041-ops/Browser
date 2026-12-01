@@ -57,6 +57,8 @@ fun SettingsSheet(
     onToggleSearchSuggestions: (Boolean) -> Unit,
     onToggleHttpsOnly: (Boolean) -> Unit,
     onToggleDoh: (Boolean) -> Unit,
+    onToggleMediaDownloadButton: (Boolean) -> Unit = {},
+    onToggleMediaAfterPlayback: (Boolean) -> Unit = {},
     onOpenPasswords: () -> Unit,
     onBrowseAmo: () -> Unit,
     onInstallExtension: () -> Unit,
@@ -304,6 +306,43 @@ fun SettingsSheet(
                             checked = preferences.dohEnabled,
                             onCheckedChange = onToggleDoh,
                             testTag = "settings_doh_switch",
+                        )
+                    }
+                }
+            }
+
+            // Media & Floating Download Button
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = stringResource(R.string.settings_section_media).uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        PrivacySwitchRow(
+                            title = stringResource(R.string.settings_media_button_title),
+                            subtitle = stringResource(R.string.settings_media_button_desc),
+                            checked = preferences.mediaDownloadButtonEnabled,
+                            onCheckedChange = onToggleMediaDownloadButton,
+                            testTag = "settings_media_button_switch",
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            thickness = 0.5.dp,
+                        )
+                        PrivacySwitchRow(
+                            title = stringResource(R.string.settings_media_after_playback_title),
+                            subtitle = stringResource(R.string.settings_media_after_playback_desc),
+                            checked = preferences.mediaButtonAfterPlaybackOnly,
+                            onCheckedChange = onToggleMediaAfterPlayback,
+                            testTag = "settings_media_after_playback_switch",
                         )
                     }
                 }

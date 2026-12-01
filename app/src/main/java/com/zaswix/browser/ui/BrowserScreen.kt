@@ -79,12 +79,14 @@ import com.zaswix.browser.engine.TabCrashState
 import com.zaswix.browser.model.OmniboxInputParser
 import com.zaswix.browser.ui.components.BookmarksSheet
 import com.zaswix.browser.ui.components.ContextMenuSheet
+import com.zaswix.browser.ui.components.DetectedMediaSheet
 import com.zaswix.browser.ui.components.DownloadsSheet
 import com.zaswix.browser.ui.components.ExtensionPopupSheet
 import com.zaswix.browser.ui.components.ExtensionPromptDialog
 import com.zaswix.browser.ui.components.ExtensionsSheet
 import com.zaswix.browser.ui.components.FindInPageBar
 import com.zaswix.browser.ui.components.FloatingBottomBar
+import com.zaswix.browser.ui.components.FloatingMediaDownloadButton
 import com.zaswix.browser.ui.components.GeckoWebView
 import com.zaswix.browser.ui.components.HistorySheet
 import com.zaswix.browser.ui.components.LoginAutofillSheet
@@ -109,6 +111,8 @@ fun BrowserScreen(
     modifier: Modifier = Modifier,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val detectedMediaByTab by viewModel.detectedMediaByTab.collectAsStateWithLifecycle()
+    val playbackStartedTabs by viewModel.playbackStartedTabs.collectAsStateWithLifecycle()
     val omniboxSuggestions by viewModel.omniboxSuggestions.collectAsStateWithLifecycle()
     val activePrompt by viewModel.activePrompt.collectAsStateWithLifecycle()
     val pendingPopup by viewModel.pendingPopup.collectAsStateWithLifecycle()
@@ -391,6 +395,31 @@ fun BrowserScreen(
                                 crashState = activeTab.crashState,
                                 onReloadTab = { viewModel.recoverCrashedTab() },
                                 onCloseTab = { viewModel.closeActiveTab() },
+                            )
+                        }
+
+                        val tabMedia = detectedMediaByTab[activeTab.id].orEmpty()
+                        val downloadableCount = tabMedia.count { it.isDownloadable }
+                        val currentSiteSettings = uiState.preferences.siteSettingsFor(activeTab.url)
+                        val playbackOk = !uiState.preferences.mediaButtonAfterPlaybackOnly ||
+                            playbackStartedTabs.contains(activeTab.id)
+                        val showMediaFab = !isFullScreen &&
+                            !isEditingUrl &&
+                            uiState.preferences.mediaDownloadButtonEnabled &&
+                            !currentSiteSettings.hideMediaDownloadButton &&
+                            downloadableCount > 0 &&
+                            playbackOk
+
+                        if (showMediaFab) {
+                            FloatingMediaDownloadButton(
+                                downloadableCount = downloadableCount,
+                                snapRight = uiState.preferences.mediaButtonSnapRight,
+                                verticalFraction = uiState.preferences.mediaButtonVerticalFraction,
+                                onPositionChanged = { snapRight, fraction ->
+                                    viewModel.saveMediaButtonPosition(snapRight, fraction)
+                                },
+                                onClick = { viewModel.openModal(ActiveModal.DETECTED_MEDIA) },
+                                onLongPressHideForSite = { viewModel.hideMediaButtonForCurrentSite() },
                             )
                         }
                     }
@@ -720,6 +749,8 @@ fun BrowserScreen(
                 onToggleSearchSuggestions = { viewModel.setSearchSuggestionsEnabled(it) },
                 onToggleHttpsOnly = { viewModel.setHttpsOnlyEnabled(it) },
                 onToggleDoh = { viewModel.setDohEnabled(it) },
+                onToggleMediaDownloadButton = { viewModel.setMediaDownloadButtonEnabled(it) },
+                onToggleMediaAfterPlayback = { viewModel.setMediaButtonAfterPlaybackOnly(it) },
                 onOpenPasswords = { viewModel.openModal(ActiveModal.PASSWORDS) },
                 onBrowseAmo = { viewModel.openAmoStore() },
                 onInstallExtension = { launchXpiPicker() },
@@ -849,6 +880,26 @@ fun BrowserScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                },
+            )
+        }
+
+        ActiveModal.DETECTED_MEDIA -> {
+            val activeMediaList = activeTab?.let { detectedMediaByTab[it.id] }.orEmpty()
+            DetectedMediaSheet(
+                items = activeMediaList,
+                onDismiss = { viewModel.dismissModal() },
+                onDownloadMedia = { media, variant ->
+                    viewModel.downloadDetectedMedia(media, variant)
+                },
+                onCopyLink = { url ->
+                    copyTextToClipboard(context, url)
+                    viewModel.dismissModal()
+                    viewModel.emitMessage(context.getString(R.string.snackbar_url_copied))
+                },
+                onOpenInNewTab = { url ->
+                    viewModel.dismissModal()
+                    viewModel.openLinkInNewTab(url)
                 },
             )
         }
