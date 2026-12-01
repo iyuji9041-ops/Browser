@@ -16,6 +16,7 @@ class BrowserAutocompleteDelegate(
     private val scope: CoroutineScope,
     private val isPasswordSavingEnabled: () -> Boolean,
     private val isActiveTabPrivate: () -> Boolean,
+    private val onSaveFailed: () -> Unit = {},
 ) : Autocomplete.StorageDelegate {
 
     override fun onLoginFetch(domain: String): GeckoResult<Array<Autocomplete.LoginEntry>> {
@@ -45,7 +46,7 @@ class BrowserAutocompleteDelegate(
         if (origin.isEmpty() || password.isEmpty()) return
 
         scope.launch {
-            vault.upsertLogin(
+            val saveResult = vault.upsertLogin(
                 id = login.guid,
                 origin = origin,
                 formActionOrigin = login.formActionOrigin,
@@ -53,6 +54,10 @@ class BrowserAutocompleteDelegate(
                 username = login.username,
                 password = password,
             )
+            // Surface persistence/unreadable-vault failures to the user without logging credentials.
+            if (saveResult.isFailure) {
+                onSaveFailed()
+            }
         }
     }
 

@@ -17,6 +17,7 @@ import com.zaswix.browser.data.PrivacyPreferences
 import com.zaswix.browser.data.SavedLogin
 import com.zaswix.browser.data.SitePermissionSetting
 import com.zaswix.browser.data.SiteSettings
+import com.zaswix.browser.data.VaultState
 import com.zaswix.browser.engine.ActiveExtensionPopup
 import com.zaswix.browser.engine.ActivePromptRequest
 import com.zaswix.browser.engine.BrowserAutocompleteDelegate
@@ -85,6 +86,7 @@ data class BrowserUiState(
     val history: List<HistoryEntry> = emptyList(),
     val downloads: List<DownloadRecord> = emptyList(),
     val savedLogins: List<SavedLogin> = emptyList(),
+    val vaultState: VaultState = VaultState.READY,
     val installedExtensions: List<ManagedExtension> = emptyList(),
     val isInstallingExtension: Boolean = false,
     val isCheckingExtensionUpdates: Boolean = false,
@@ -193,6 +195,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         scope = viewModelScope,
         isPasswordSavingEnabled = { preferencesFlow.value.passwordSavingEnabled },
         isActiveTabPrivate = { tabManager.state.value.activeTab?.isPrivate == true },
+        onSaveFailed = { emitMessage(appContext.getString(R.string.snackbar_password_save_failed)) },
     )
 
     init {
@@ -306,7 +309,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         dataSliceFlow,
         extensionSliceFlow,
         contextMenuRequest,
-    ) { core, data, extSlice, contextMenu ->
+        passwordVault.vaultState,
+    ) { core, data, extSlice, contextMenu, vaultState ->
         BrowserUiState(
             tabsState = core.tabs,
             preferences = core.prefs,
@@ -315,6 +319,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             history = data.history,
             downloads = data.downloads,
             savedLogins = data.savedLogins,
+            vaultState = vaultState,
             installedExtensions = extSlice.installedExtensions,
             isInstallingExtension = extSlice.isInstallingExtension,
             isCheckingExtensionUpdates = extSlice.isCheckingExtensionUpdates,
@@ -904,15 +909,40 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun updateSavedLogin(id: String, username: String, password: String) {
         viewModelScope.launch {
-            passwordVault.updateLogin(id = id, username = username, password = password)
-            emitMessage(appContext.getString(R.string.snackbar_password_saved))
+            val result = passwordVault.updateLogin(id = id, username = username, password = password)
+            if (result.isSuccess) {
+                emitMessage(appContext.getString(R.string.snackbar_password_saved))
+            } else {
+                emitMessage(appContext.getString(R.string.snackbar_password_save_failed))
+            }
         }
     }
 
     fun deleteSavedLogin(id: String) {
         viewModelScope.launch {
-            passwordVault.deleteLogin(id)
-            emitMessage(appContext.getString(R.string.snackbar_password_deleted))
+            val result = passwordVault.deleteLogin(id)
+            if (result.isSuccess) {
+                emitMessage(appContext.getString(R.string.snackbar_password_deleted))
+            } else {
+                emitMessage(appContext.getString(R.string.snackbar_password_save_failed))
+            }
+        }
+    }
+
+    fun retryLoadPasswordVault() {
+        viewModelScope.launch {
+            passwordVault.loadAll()
+        }
+    }
+
+    fun resetPasswordVault() {
+        viewModelScope.launch {
+            val result = passwordVault.resetVault()
+            if (result.isSuccess) {
+                emitMessage(appContext.getString(R.string.snackbar_vault_reset))
+            } else {
+                emitMessage(appContext.getString(R.string.snackbar_password_save_failed))
+            }
         }
     }
 

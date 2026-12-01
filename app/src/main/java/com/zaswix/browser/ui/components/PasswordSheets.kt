@@ -55,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.zaswix.browser.R
 import com.zaswix.browser.data.SavedLogin
+import com.zaswix.browser.data.VaultState
 import com.zaswix.browser.engine.PendingLoginSavePrompt
 import com.zaswix.browser.engine.PendingLoginSelectPrompt
 import com.zaswix.browser.model.OmniboxInputParser
@@ -317,15 +318,19 @@ fun LoginAutofillSheet(
 @Composable
 fun SavedLoginsSheet(
     logins: List<SavedLogin>,
+    vaultState: VaultState = VaultState.READY,
     passwordSavingEnabled: Boolean,
     onTogglePasswordSaving: (Boolean) -> Unit,
     onUpdateLogin: (id: String, username: String, password: String) -> Unit,
     onDeleteLogin: (id: String) -> Unit,
+    onRetryVault: () -> Unit = {},
+    onResetVault: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var searchQuery by remember { mutableStateOf("") }
     var editingLogin by remember { mutableStateOf<SavedLogin?>(null) }
+    var showResetConfirmDialog by remember { mutableStateOf(false) }
 
     val filtered = remember(logins, searchQuery) {
         val q = searchQuery.trim()
@@ -359,6 +364,59 @@ fun SavedLoginsSheet(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
+
+            if (vaultState == VaultState.UNREADABLE) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("vault_unreadable_banner"),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.passwords_unreadable_banner),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = onRetryVault,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.4f)),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("vault_retry_button"),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.passwords_unreadable_retry),
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                )
+                            }
+                            Button(
+                                onClick = { showResetConfirmDialog = true },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.error,
+                                    contentColor = MaterialTheme.colorScheme.onError,
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("vault_reset_button"),
+                            ) {
+                                Text(text = stringResource(R.string.passwords_unreadable_reset))
+                            }
+                        }
+                    }
+                }
+            }
 
             Surface(
                 shape = MaterialTheme.shapes.medium,
@@ -550,6 +608,43 @@ fun SavedLoginsSheet(
             onSave = { updatedUser, updatedPass ->
                 onUpdateLogin(currentEdit.id, updatedUser, updatedPass)
                 editingLogin = null
+            },
+        )
+    }
+
+    if (showResetConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirmDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            titleContentColor = MaterialTheme.colorScheme.onSurface,
+            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+            title = { Text(text = stringResource(R.string.passwords_reset_dialog_title)) },
+            text = { Text(text = stringResource(R.string.passwords_reset_dialog_message)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetConfirmDialog = false
+                        onResetVault()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                    ),
+                    modifier = Modifier.testTag("confirm_reset_vault_button"),
+                ) {
+                    Text(text = stringResource(R.string.passwords_reset_dialog_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showResetConfirmDialog = false },
+                    modifier = Modifier.testTag("cancel_reset_vault_button"),
+                ) {
+                    Text(
+                        text = stringResource(R.string.dialog_cancel),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             },
         )
     }

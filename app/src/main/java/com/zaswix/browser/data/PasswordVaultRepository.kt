@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
-import androidx.core.util.AtomicFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -15,6 +14,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
@@ -35,34 +35,69 @@ data class SavedLogin(
     val updatedAt: Long = System.currentTimeMillis(),
 )
 
+enum class VaultState {
+    READY,
+    UNREADABLE,
+}
+
+sealed interface VaultReadOutcome {
+    data object Missing : VaultReadOutcome
+    data class Success(val logins: List<SavedLogin>) : VaultReadOutcome
+    data class Unreadable(val cause: Throwable) : VaultReadOutcome
+}
+
+/**
+ * Abstraction over AES-GCM key lookup/creation so unit tests can supply a software key
+ * or a failing key provider without requiring AndroidKeyStore.
+ */
+fun interface VaultKeyProvider {
+    fun getOrCreateSecretKey(): SecretKey
+}
+
 /**
  * Local password vault encrypted at rest with a hardware-backed (where supported) Android Keystore
  * AES-256-GCM key. Only the IV + authenticated ciphertext is ever written to disk (zaswix_vault.enc);
  * no plaintext credentials are stored in files, preferences, or logs.
  */
-class PasswordVaultRepository(context: Context) {
+class PasswordVaultRepository internal constructor(
+    private val filesDir: File,
+    private val keyProvider: VaultKeyProvider = defaultAndroidKeyStoreProvider(),
+    private val hostExtractor: (String) -> String = ::normalizeHost,
+) {
+    constructor(context: Context) : this(
+        filesDir = context.applicationContext.filesDir,
+    )
 
-    private val vaultFile = AtomicFile(File(context.applicationContext.filesDir, VAULT_FILE_NAME))
+    private val vaultFile = File(filesDir, VAULT_FILE_NAME)
+    private val backupFile = File(filesDir, VAULT_BACKUP_FILE_NAME)
+    private val lastKnownGoodFile = File(filesDir, VAULT_LAST_KNOWN_GOOD_FILE_NAME)
     private val mutex = Mutex()
+    private var hasAttemptedLoad = false
 
     private val _logins = MutableStateFlow<List<SavedLogin>>(emptyList())
     val logins: StateFlow<List<SavedLogin>> = _logins.asStateFlow()
 
+    private val _vaultState = MutableStateFlow(VaultState.READY)
+    val vaultState: StateFlow<VaultState> = _vaultState.asStateFlow()
+
     suspend fun loadAll() = withContext(Dispatchers.IO) {
         mutex.withLock {
-            _logins.value = readEncryptedLoginsLocked()
+            loadFromDiskLocked()
         }
     }
 
     suspend fun findMatchingLogins(domainOrOrigin: String): List<SavedLogin> = withContext(Dispatchers.IO) {
-        val targetHost = normalizeHost(domainOrOrigin)
+        val targetHost = hostExtractor(domainOrOrigin)
         if (targetHost.isEmpty()) return@withContext emptyList()
         mutex.withLock {
-            if (_logins.value.isEmpty() && vaultFile.baseFile.exists()) {
-                _logins.value = readEncryptedLoginsLocked()
+            if (!hasAttemptedLoad || (_logins.value.isEmpty() && vaultFile.exists() && _vaultState.value != VaultState.UNREADABLE)) {
+                loadFromDiskLocked()
+            }
+            if (_vaultState.value == VaultState.UNREADABLE) {
+                return@withContext emptyList()
             }
             _logins.value.filter { entry ->
-                val entryHost = normalizeHost(entry.origin)
+                val entryHost = hostExtractor(entry.origin)
                 entryHost.equals(targetHost, ignoreCase = true) ||
                     entryHost.endsWith(".$targetHost", ignoreCase = true) ||
                     targetHost.endsWith(".$entryHost", ignoreCase = true)
@@ -77,16 +112,25 @@ class PasswordVaultRepository(context: Context) {
         httpRealm: String?,
         username: String,
         password: String,
-    ): SavedLogin = withContext(Dispatchers.IO) {
+    ): Result<SavedLogin> = withContext(Dispatchers.IO) {
         val cleanOrigin = origin.trim()
         val cleanUser = username.trim()
         val now = System.currentTimeMillis()
         mutex.withLock {
+            // Ensure disk state is inspected before any write so a corrupt vault can never be overwritten
+            // by a write racing ahead of initial loadAll().
+            if (!hasAttemptedLoad) {
+                loadFromDiskLocked()
+            }
+            if (_vaultState.value == VaultState.UNREADABLE) {
+                return@withContext Result.failure(IllegalStateException("Vault is unreadable; writes are blocked"))
+            }
+
             val current = _logins.value
             val existingIndex = current.indexOfFirst { existing ->
                 (!id.isNullOrBlank() && existing.id == id) ||
                     (
-                        normalizeHost(existing.origin).equals(normalizeHost(cleanOrigin), ignoreCase = true) &&
+                        hostExtractor(existing.origin).equals(hostExtractor(cleanOrigin), ignoreCase = true) &&
                             existing.username.equals(cleanUser, ignoreCase = true)
                         )
             }
@@ -117,9 +161,15 @@ class PasswordVaultRepository(context: Context) {
             } else {
                 listOf(saved) + current
             }
+            val writeResult = writeEncryptedLoginsLocked(next)
+            if (writeResult.isFailure) {
+                return@withContext Result.failure(
+                    writeResult.exceptionOrNull() ?: IllegalStateException("Could not write vault"),
+                )
+            }
+            // Only publish updated in-memory logins after durable encrypted persistence succeeds.
             _logins.value = next
-            writeEncryptedLoginsLocked(next)
-            saved
+            Result.success(saved)
         }
     }
 
@@ -127,40 +177,195 @@ class PasswordVaultRepository(context: Context) {
         id: String,
         username: String,
         password: String,
-    ) = withContext(Dispatchers.IO) {
+    ): Result<Unit> = withContext(Dispatchers.IO) {
         mutex.withLock {
+            if (!hasAttemptedLoad) {
+                loadFromDiskLocked()
+            }
+            if (_vaultState.value == VaultState.UNREADABLE) {
+                return@withContext Result.failure(IllegalStateException("Vault is unreadable; writes are blocked"))
+            }
+
             val current = _logins.value
             val index = current.indexOfFirst { it.id == id }
-            if (index == -1) return@withLock
+            if (index == -1) return@withContext Result.success(Unit)
             val updated = current[index].copy(
                 username = username.trim(),
                 password = password,
                 updatedAt = System.currentTimeMillis(),
             )
             val next = current.toMutableList().apply { set(index, updated) }
-            _logins.value = next
-            writeEncryptedLoginsLocked(next)
+            val writeResult = writeEncryptedLoginsLocked(next)
+            if (writeResult.isSuccess) {
+                _logins.value = next
+            }
+            writeResult
         }
     }
 
-    suspend fun deleteLogin(id: String) = withContext(Dispatchers.IO) {
+    suspend fun deleteLogin(id: String): Result<Unit> = withContext(Dispatchers.IO) {
         mutex.withLock {
+            if (!hasAttemptedLoad) {
+                loadFromDiskLocked()
+            }
+            if (_vaultState.value == VaultState.UNREADABLE) {
+                return@withContext Result.failure(IllegalStateException("Vault is unreadable; writes are blocked"))
+            }
+
             val next = _logins.value.filterNot { it.id == id }
-            _logins.value = next
-            writeEncryptedLoginsLocked(next)
+            val writeResult = writeEncryptedLoginsLocked(next)
+            if (writeResult.isSuccess) {
+                _logins.value = next
+            }
+            writeResult
         }
     }
 
-    private fun readEncryptedLoginsLocked(): List<SavedLogin> {
-        if (!vaultFile.baseFile.exists()) return emptyList()
+    /**
+     * Deletes ONLY the current vault file so the user can start fresh after an unrecoverable
+     * KeyStore/corruption error, while preserving zaswix_vault.enc.bak for forensic/manual recovery.
+     */
+    suspend fun resetVault(): Result<Unit> = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            runCatching {
+                if (vaultFile.exists() && !vaultFile.delete()) {
+                    throw IllegalStateException("Failed to delete current vault file")
+                }
+                hasAttemptedLoad = true
+                _logins.value = emptyList()
+                _vaultState.value = VaultState.READY
+            }
+        }
+    }
+
+    private fun loadFromDiskLocked() {
+        hasAttemptedLoad = true
+        when (val outcome = readEncryptedLoginsLocked()) {
+            VaultReadOutcome.Missing -> {
+                _vaultState.value = VaultState.READY
+                _logins.value = emptyList()
+            }
+
+            is VaultReadOutcome.Success -> {
+                _vaultState.value = VaultState.READY
+                _logins.value = outcome.logins
+            }
+
+            is VaultReadOutcome.Unreadable -> {
+                // Preserve the first unreadable copy in .bak (never overwrite an existing .bak)
+                // and lock out all writes until the user retries successfully or explicitly resets.
+                preserveCorruptBackupIfAbsent()
+                _vaultState.value = VaultState.UNREADABLE
+                _logins.value = emptyList()
+            }
+        }
+    }
+
+    private fun preserveCorruptBackupIfAbsent() {
+        if (!vaultFile.exists() || backupFile.exists()) return
+        runCatching {
+            vaultFile.parentFile?.mkdirs()
+            val tmpBak = File(filesDir, "$VAULT_BACKUP_FILE_NAME.tmp")
+            vaultFile.copyTo(tmpBak, overwrite = true)
+            if (!tmpBak.renameTo(backupFile)) {
+                vaultFile.copyTo(backupFile, overwrite = false)
+                tmpBak.delete()
+            }
+        }
+    }
+
+    internal fun readEncryptedLoginsLocked(): VaultReadOutcome {
+        if (!vaultFile.exists()) return VaultReadOutcome.Missing
+        return try {
+            val payload = vaultFile.readBytes()
+            val logins = decryptVaultPayload(payload, keyProvider)
+            VaultReadOutcome.Success(logins)
+        } catch (error: Throwable) {
+            VaultReadOutcome.Unreadable(error)
+        }
+    }
+
+    private fun writeEncryptedLoginsLocked(items: List<SavedLogin>): Result<Unit> {
+        val array = JSONArray()
+        items.forEach { item ->
+            array.put(
+                JSONObject()
+                    .put("id", item.id)
+                    .put("origin", item.origin)
+                    .put("formActionOrigin", item.formActionOrigin.orEmpty())
+                    .put("httpRealm", item.httpRealm.orEmpty())
+                    .put("username", item.username)
+                    .put("password", item.password)
+                    .put("createdAt", item.createdAt)
+                    .put("updatedAt", item.updatedAt),
+            )
+        }
+
+        val plaintext = array.toString().toByteArray(StandardCharsets.UTF_8)
         return runCatching {
-            val payload = vaultFile.readFully()
-            if (payload.size <= GCM_IV_LENGTH_BYTES + 4) return emptyList()
+            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
+            // Let Android Keystore generate a fresh random 12-byte IV on every write for GCM safety.
+            cipher.init(Cipher.ENCRYPT_MODE, keyProvider.getOrCreateSecretKey())
+            val iv = cipher.iv
+            val ciphertext = cipher.doFinal(plaintext)
+
+            val outputBytes = ByteBuffer.allocate(4 + iv.size + ciphertext.size)
+                .putInt(iv.size)
+                .put(iv)
+                .put(ciphertext)
+                .array()
+
+            // Write atomically via temp file + rename so we control .bak ourselves (AtomicFile uses
+            // "<name>.bak" internally and would otherwise overwrite/consume our corrupt-vault backup).
+            writeFileAtomically(vaultFile, outputBytes)
+            // Keep one last-known-good encrypted copy after every successful primary write.
+            runCatching { writeFileAtomically(lastKnownGoodFile, outputBytes) }
+            Unit
+        }
+    }
+
+    private fun writeFileAtomically(target: File, bytes: ByteArray) {
+        target.parentFile?.mkdirs()
+        val tmp = File(target.parentFile, "${target.name}.tmp")
+        FileOutputStream(tmp).use { stream ->
+            stream.write(bytes)
+            stream.flush()
+            runCatching { stream.fd.sync() }
+        }
+        if (!tmp.renameTo(target)) {
+            if (target.exists() && !target.delete()) {
+                tmp.delete()
+                throw IllegalStateException("Could not replace target vault file")
+            }
+            if (!tmp.renameTo(target)) {
+                tmp.delete()
+                throw IllegalStateException("Could not rename temp vault file")
+            }
+        }
+    }
+
+    companion object {
+        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
+        private const val KEY_ALIAS = "zaswix_password_vault_aes_gcm"
+        private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
+        private const val GCM_IV_LENGTH_BYTES = 12
+        private const val GCM_TAG_LENGTH_BITS = 128
+        internal const val VAULT_FILE_NAME = "zaswix_vault.enc"
+        internal const val VAULT_BACKUP_FILE_NAME = "zaswix_vault.enc.bak"
+        internal const val VAULT_LAST_KNOWN_GOOD_FILE_NAME = "zaswix_vault.enc.bak2"
+
+        internal fun decryptVaultPayload(
+            payload: ByteArray,
+            keyProvider: VaultKeyProvider,
+        ): List<SavedLogin> {
+            if (payload.size <= GCM_IV_LENGTH_BYTES + 4) {
+                throw IllegalArgumentException("Vault payload truncated")
+            }
 
             val buffer = ByteBuffer.wrap(payload)
             val ivLength = buffer.int
             if (ivLength <= 0 || ivLength > 32 || payload.size <= 4 + ivLength) {
-                return emptyList()
+                throw IllegalArgumentException("Invalid vault IV header")
             }
             val iv = ByteArray(ivLength)
             buffer.get(iv)
@@ -170,12 +375,12 @@ class PasswordVaultRepository(context: Context) {
             val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
             cipher.init(
                 Cipher.DECRYPT_MODE,
-                getOrCreateSecretKey(),
+                keyProvider.getOrCreateSecretKey(),
                 GCMParameterSpec(GCM_TAG_LENGTH_BITS, iv),
             )
             val plaintextBytes = cipher.doFinal(ciphertext)
             val json = JSONArray(String(plaintextBytes, StandardCharsets.UTF_8))
-            buildList {
+            return buildList {
                 for (i in 0 until json.length()) {
                     val obj = json.optJSONObject(i) ?: continue
                     val origin = obj.optString("origin").trim()
@@ -195,79 +400,28 @@ class PasswordVaultRepository(context: Context) {
                     )
                 }
             }
-        }.getOrDefault(emptyList())
-    }
-
-    private fun writeEncryptedLoginsLocked(items: List<SavedLogin>) {
-        val array = JSONArray()
-        items.forEach { item ->
-            array.put(
-                JSONObject()
-                    .put("id", item.id)
-                    .put("origin", item.origin)
-                    .put("formActionOrigin", item.formActionOrigin.orEmpty())
-                    .put("httpRealm", item.httpRealm.orEmpty())
-                    .put("username", item.username)
-                    .put("password", item.password)
-                    .put("createdAt", item.createdAt)
-                    .put("updatedAt", item.updatedAt),
-            )
         }
 
-        val plaintext = array.toString().toByteArray(StandardCharsets.UTF_8)
-        runCatching {
-            val cipher = Cipher.getInstance(AES_GCM_TRANSFORMATION)
-            // Let Android Keystore generate a fresh random 12-byte IV on every write for GCM safety.
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
-            val iv = cipher.iv
-            val ciphertext = cipher.doFinal(plaintext)
+        private fun defaultAndroidKeyStoreProvider(): VaultKeyProvider = VaultKeyProvider {
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
+            if (existing != null) return@VaultKeyProvider existing
 
-            val outputBytes = ByteBuffer.allocate(4 + iv.size + ciphertext.size)
-                .putInt(iv.size)
-                .put(iv)
-                .put(ciphertext)
-                .array()
+            val spec = KeyGenParameterSpec.Builder(
+                KEY_ALIAS,
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .setRandomizedEncryptionRequired(true)
+                .build()
 
-            val stream = vaultFile.startWrite()
-            try {
-                stream.write(outputBytes)
-                stream.flush()
-                vaultFile.finishWrite(stream)
-            } catch (e: Throwable) {
-                vaultFile.failWrite(stream)
-                throw e
+            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE).run {
+                init(spec)
+                generateKey()
             }
         }
-    }
-
-    private fun getOrCreateSecretKey(): SecretKey {
-        val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = keyStore.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
-
-        val spec = KeyGenParameterSpec.Builder(
-            KEY_ALIAS,
-            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-        )
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .setKeySize(256)
-            .setRandomizedEncryptionRequired(true)
-            .build()
-
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE).run {
-            init(spec)
-            generateKey()
-        }
-    }
-
-    companion object {
-        private const val ANDROID_KEYSTORE = "AndroidKeyStore"
-        private const val KEY_ALIAS = "zaswix_password_vault_aes_gcm"
-        private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
-        private const val GCM_IV_LENGTH_BYTES = 12
-        private const val GCM_TAG_LENGTH_BITS = 128
-        private const val VAULT_FILE_NAME = "zaswix_vault.enc"
 
         fun normalizeHost(originOrDomain: String): String {
             val trimmed = originOrDomain.trim()

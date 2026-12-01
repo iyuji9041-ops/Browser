@@ -659,10 +659,13 @@ fun BrowserScreen(
         ActiveModal.PASSWORDS -> {
             SavedLoginsSheet(
                 logins = uiState.savedLogins,
+                vaultState = uiState.vaultState,
                 passwordSavingEnabled = uiState.preferences.passwordSavingEnabled,
                 onTogglePasswordSaving = { viewModel.setPasswordSavingEnabled(it) },
                 onUpdateLogin = { id, user, pass -> viewModel.updateSavedLogin(id, user, pass) },
                 onDeleteLogin = { id -> viewModel.deleteSavedLogin(id) },
+                onRetryVault = { viewModel.retryLoadPasswordVault() },
+                onResetVault = { viewModel.resetPasswordVault() },
                 onDismiss = { viewModel.dismissModal() },
             )
         }
