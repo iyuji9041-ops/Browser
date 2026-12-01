@@ -109,7 +109,10 @@ class EncryptedBackupManagerTest {
         val bookmarkRepo = BookmarkRepository(context)
         val prefsStore = BrowserPreferences(context)
         val aesKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
-        val vault = PasswordVaultRepository(tempFolder.newFolder("vault")) { aesKey }
+        val vault = PasswordVaultRepository(
+            filesDir = tempFolder.newFolder("vault"),
+            keyProvider = com.zaswix.browser.data.VaultKeyProvider { aesKey },
+        )
 
         bookmarkRepo.toggleBookmark("Initial", "https://initial.example.com")
 
