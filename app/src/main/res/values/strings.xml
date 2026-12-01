@@ -79,8 +79,10 @@
     <string name="bookmarks_title">Bookmarks</string>
     <string name="bookmarks_search_placeholder">Search bookmarks or folders</string>
     <string name="bookmarks_empty">No bookmarks saved yet.</string>
-    <string name="bookmarks_import_json">Import JSON</string>
-    <string name="bookmarks_export_json">Export JSON</string>
+    <string name="bookmarks_import_json">Import</string>
+    <string name="bookmarks_export_json">Export</string>
+    <string name="bookmarks_format_zaswix_backup">Zaswix backup</string>
+    <string name="bookmarks_format_html">HTML (.html)</string>
     <string name="bookmarks_folder_all">All</string>
     <string name="bookmarks_folder_default">General</string>
     <string name="cd_delete_bookmark">Remove bookmark</string>
@@ -207,6 +209,9 @@
     <string name="snackbar_bookmarks_imported">Imported %1$d new bookmarks</string>
     <string name="snackbar_bookmarks_import_none">No new bookmarks found in file</string>
     <string name="snackbar_bookmarks_import_failed">Invalid bookmark JSON file</string>
+    <string name="snackbar_bookmarks_html_imported">%1$d imported, %2$d skipped</string>
+    <string name="snackbar_bookmarks_html_too_large">Bookmark file exceeds 20 MB limit</string>
+    <string name="snackbar_bookmarks_html_import_failed">Unable to import HTML bookmarks</string>
     <string name="snackbar_history_cleared">History cleared</string>
     <string name="snackbar_download_enqueued">Download started: %1$s</string>
     <string name="snackbar_download_started">Downloading %1$s</string>

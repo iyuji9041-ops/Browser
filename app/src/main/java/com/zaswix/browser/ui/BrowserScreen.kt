@@ -171,12 +171,30 @@ fun BrowserScreen(
         }
     }
 
-    // SAF JSON import for bookmarks restore
+    // SAF JSON import for bookmarks restore ("Zaswix backup")
     val bookmarksImportLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
             viewModel.importBookmarksFromUri(uri)
+        }
+    }
+
+    // SAF Netscape HTML export for bookmarks portability across browsers
+    val bookmarksHtmlExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/html"),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.exportBookmarksHtmlToUri(uri)
+        }
+    }
+
+    // SAF Netscape HTML import for bookmarks from Chrome/Firefox/other browsers
+    val bookmarksHtmlImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importBookmarksHtmlFromUri(uri)
         }
     }
 
@@ -611,6 +629,12 @@ fun BrowserScreen(
                 },
                 onExportJson = {
                     bookmarksExportLauncher.launch(BookmarkRepository.DEFAULT_EXPORT_FILENAME)
+                },
+                onImportHtml = {
+                    bookmarksHtmlImportLauncher.launch(arrayOf("text/html", "application/xhtml+xml", "text/plain", "*/*"))
+                },
+                onExportHtml = {
+                    bookmarksHtmlExportLauncher.launch(BookmarkRepository.DEFAULT_HTML_EXPORT_FILENAME)
                 },
             )
         }

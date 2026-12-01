@@ -14,7 +14,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.InputStream
+import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 
@@ -30,8 +33,14 @@ data class BookmarkItem(
     val createdAt: Long = System.currentTimeMillis(),
 )
 
+data class BookmarkHtmlImportResult(
+    val imported: Int,
+    val skipped: Int,
+)
+
 /**
- * Local Jetpack DataStore repository for bookmarks with offline JSON import and export.
+ * Local Jetpack DataStore repository for bookmarks with offline JSON ("Zaswix backup")
+ * and Netscape HTML import and export.
  */
 class BookmarkRepository(context: Context) {
 
@@ -118,22 +127,31 @@ class BookmarkRepository(context: Context) {
         }
     }
 
+    suspend fun exportHtmlToUri(destinationUri: Uri): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val current = bookmarks.first()
+            val payload = serializeBookmarksNetscapeHtml(current)
+            appContext.contentResolver.openOutputStream(destinationUri)?.use { stream ->
+                stream.write(payload.toByteArray(StandardCharsets.UTF_8))
+                stream.flush()
+            } ?: error("Unable to open HTML export file for writing")
+            current.size
+        }
+    }
+
     suspend fun importFromUri(sourceUri: Uri): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
-            val rawText = appContext.contentResolver.openInputStream(sourceUri)?.use { stream ->
-                stream.bufferedReader(StandardCharsets.UTF_8).readText()
-            } ?: error("Unable to read selected JSON file")
-
+            val rawText = readUriTextCapped(sourceUri, MAX_IMPORT_FILE_BYTES)
             val parsed = parseBookmarksJsonStrict(rawText)
             var importedCount = 0
 
             dataStore.edit { prefs ->
                 val current = parseBookmarksJson(prefs[Keys.BOOKMARKS_JSON].orEmpty())
-                val existingUrls = current.mapTo(HashSet()) { it.url.lowercase() }
+                val existingUrls = current.mapTo(HashSet()) { normalizeBookmarkUrl(it.url) }
                 val additions = buildList {
                     for (candidate in parsed) {
-                        val key = candidate.url.lowercase()
-                        if (existingUrls.add(key)) {
+                        val key = normalizeBookmarkUrl(candidate.url)
+                        if (key.isNotEmpty() && existingUrls.add(key)) {
                             add(candidate)
                         }
                     }
@@ -148,15 +166,329 @@ class BookmarkRepository(context: Context) {
         }
     }
 
+    suspend fun importHtmlFromUri(sourceUri: Uri): Result<BookmarkHtmlImportResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val rawHtml = readUriTextCapped(sourceUri, MAX_IMPORT_FILE_BYTES)
+            val parsed = parseBookmarksNetscapeHtml(rawHtml)
+
+            var importedCount = 0
+            var skippedCount = parsed.skippedCount
+
+            dataStore.edit { prefs ->
+                val current = parseBookmarksJson(prefs[Keys.BOOKMARKS_JSON].orEmpty())
+                val existingUrls = current.mapTo(HashSet()) { normalizeBookmarkUrl(it.url) }
+                val additions = buildList {
+                    for (candidate in parsed.items) {
+                        val key = normalizeBookmarkUrl(candidate.url)
+                        if (key.isEmpty() || !existingUrls.add(key)) {
+                            skippedCount++
+                        } else {
+                            add(candidate)
+                        }
+                    }
+                }
+                importedCount = additions.size
+                if (additions.isNotEmpty()) {
+                    val merged = additions + current
+                    prefs[Keys.BOOKMARKS_JSON] = serializeBookmarksJson(merged)
+                }
+            }
+            BookmarkHtmlImportResult(imported = importedCount, skipped = skippedCount)
+        }
+    }
+
+    private fun readUriTextCapped(sourceUri: Uri, maxBytes: Long): String {
+        val reportedSize = runCatching {
+            appContext.contentResolver.openAssetFileDescriptor(sourceUri, "r")?.use { it.length }
+        }.getOrNull() ?: -1L
+        if (reportedSize > maxBytes) {
+            throw FileTooLargeException("File exceeds ${maxBytes / (1024 * 1024)} MB limit")
+        }
+
+        return appContext.contentResolver.openInputStream(sourceUri)?.use { stream ->
+            readStreamUtf8Capped(stream, maxBytes)
+        } ?: error("Unable to read selected bookmark file")
+    }
+
     private suspend fun saveBookmarks(items: List<BookmarkItem>) {
         dataStore.edit { prefs ->
             prefs[Keys.BOOKMARKS_JSON] = serializeBookmarksJson(items)
         }
     }
 
+    class FileTooLargeException(message: String) : IllegalArgumentException(message)
+
+    internal data class ParsedNetscapeHtml(
+        val items: List<BookmarkItem>,
+        val skippedCount: Int,
+    )
+
     companion object {
         const val DEFAULT_FOLDER = "Bookmarks"
         const val DEFAULT_EXPORT_FILENAME = "zaswix-bookmarks.json"
+        const val DEFAULT_HTML_EXPORT_FILENAME = "zaswix-bookmarks.html"
+        internal const val MAX_IMPORT_FILE_BYTES = 20L * 1024L * 1024L
+
+        fun readStreamUtf8Capped(stream: InputStream, maxBytes: Long): String {
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val read = stream.read(buffer)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) {
+                    throw FileTooLargeException("Bookmark file exceeds 20 MB limit")
+                }
+                out.write(buffer, 0, read)
+            }
+            return String(out.toByteArray(), StandardCharsets.UTF_8)
+        }
+
+        fun escapeHtml(text: String): String {
+            if (text.isEmpty()) return ""
+            val sb = StringBuilder(text.length + 16)
+            for (ch in text) {
+                when (ch) {
+                    '&' -> sb.append("&amp;")
+                    '<' -> sb.append("&lt;")
+                    '>' -> sb.append("&gt;")
+                    '"' -> sb.append("&quot;")
+                    '\'' -> sb.append("&#39;")
+                    else -> sb.append(ch)
+                }
+            }
+            return sb.toString()
+        }
+
+        fun unescapeHtml(text: String): String {
+            if (!text.contains('&')) return text
+            val entityRegex = Regex("&(#x[0-9a-fA-F]+|#[0-9]+|[a-zA-Z]+);")
+            return entityRegex.replace(text) { match ->
+                val token = match.groupValues[1]
+                when {
+                    token.equals("amp", ignoreCase = true) -> "&"
+                    token.equals("lt", ignoreCase = true) -> "<"
+                    token.equals("gt", ignoreCase = true) -> ">"
+                    token.equals("quot", ignoreCase = true) -> "\""
+                    token.equals("apos", ignoreCase = true) -> "'"
+                    token.equals("nbsp", ignoreCase = true) -> " "
+                    token.startsWith("#x", ignoreCase = true) -> {
+                        val code = token.substring(2).toIntOrNull(16)
+                        if (code != null && code in 1..0x10FFFF) {
+                            String(Character.toChars(code))
+                        } else {
+                            match.value
+                        }
+                    }
+                    token.startsWith("#") -> {
+                        val code = token.substring(1).toIntOrNull()
+                        if (code != null && code in 1..0x10FFFF) {
+                            String(Character.toChars(code))
+                        } else {
+                            match.value
+                        }
+                    }
+                    else -> match.value
+                }
+            }
+        }
+
+        fun isDisallowedBookmarkUrl(rawUrl: String): Boolean {
+            val cleaned = rawUrl.trim().replace(Regex("[\\u0000-\\u0020]"), "")
+            if (cleaned.isEmpty()) return true
+            val lower = cleaned.lowercase()
+            return lower.startsWith("javascript:") || lower.startsWith("data:")
+        }
+
+        /**
+         * Normalizes a bookmark URL so duplicates differing only in host casing, default port,
+         * or a trailing slash on the root path are recognized reliably during merge imports.
+         */
+        fun normalizeBookmarkUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return ""
+            return runCatching {
+                val uri = URI(trimmed)
+                val scheme = uri.scheme?.lowercase() ?: return@runCatching trimmed.lowercase()
+                val host = uri.rawAuthority?.lowercase()
+                val port = uri.port
+                val normalizedAuthority = if (host != null &&
+                    ((scheme == "http" && port == 80) || (scheme == "https" && port == 443))
+                ) {
+                    host.substringBeforeLast(":$port")
+                } else {
+                    host
+                }
+                val rawPath = uri.rawPath.orEmpty()
+                val normalizedPath = when {
+                    rawPath == "/" && uri.rawQuery == null && uri.rawFragment == null -> ""
+                    else -> rawPath
+                }
+                buildString {
+                    append(scheme)
+                    append(":")
+                    if (normalizedAuthority != null) {
+                        append("//")
+                        append(normalizedAuthority)
+                    }
+                    append(normalizedPath)
+                    uri.rawQuery?.let { append("?").append(it) }
+                    uri.rawFragment?.let { append("#").append(it) }
+                }
+            }.getOrElse { trimmed.lowercase().trimEnd('/') }
+        }
+
+        fun serializeBookmarksNetscapeHtml(items: List<BookmarkItem>): String {
+            val sb = StringBuilder()
+            sb.append("<!DOCTYPE NETSCAPE-Bookmark-file-1>\n")
+            sb.append("<!-- This is an automatically generated file.\n")
+            sb.append("     It will be read and overwritten.\n")
+            sb.append("     DO NOT EDIT! -->\n")
+            sb.append("<META HTTP-EQUIV=\"Content-Type\" CONTENT=\"text/html; charset=UTF-8\">\n")
+            sb.append("<TITLE>Bookmarks</TITLE>\n")
+            sb.append("<H1>Bookmarks</H1>\n")
+            sb.append("<DL><p>\n")
+
+            val rootItems = mutableListOf<BookmarkItem>()
+            val folders = linkedMapOf<String, MutableList<BookmarkItem>>()
+            items.forEach { item ->
+                val folder = item.folder.trim()
+                if (folder.isEmpty() || folder.equals(DEFAULT_FOLDER, ignoreCase = true)) {
+                    rootItems.add(item)
+                } else {
+                    folders.getOrPut(folder) { mutableListOf() }.add(item)
+                }
+            }
+
+            fun appendBookmarkLine(indent: String, item: BookmarkItem) {
+                val addDateSeconds = (item.createdAt / 1000L).coerceAtLeast(0L)
+                val safeHref = escapeHtml(item.url)
+                val safeTitle = escapeHtml(item.title.ifBlank { item.url })
+                sb.append(indent)
+                    .append("<DT><A HREF=\"")
+                    .append(safeHref)
+                    .append("\" ADD_DATE=\"")
+                    .append(addDateSeconds)
+                    .append("\">")
+                    .append(safeTitle)
+                    .append("</A>\n")
+            }
+
+            folders.forEach { (folderName, folderItems) ->
+                val newestSec = ((folderItems.maxOfOrNull { it.createdAt } ?: System.currentTimeMillis()) / 1000L)
+                    .coerceAtLeast(0L)
+                sb.append("    <DT><H3 ADD_DATE=\"")
+                    .append(newestSec)
+                    .append("\" LAST_MODIFIED=\"")
+                    .append(newestSec)
+                    .append("\">")
+                    .append(escapeHtml(folderName))
+                    .append("</H3>\n")
+                sb.append("    <DL><p>\n")
+                folderItems.forEach { appendBookmarkLine("        ", it) }
+                sb.append("    </DL><p>\n")
+            }
+
+            rootItems.forEach { appendBookmarkLine("    ", it) }
+            sb.append("</DL><p>\n")
+            return sb.toString()
+        }
+
+        /**
+         * Fault-tolerant scanner for Netscape Bookmark HTML files: tolerates unclosed <p>/<DT> tags,
+         * unescaped entities, and malformed nesting without throwing, while preserving folder names
+         * and rejecting javascript:/data: URLs.
+         */
+        internal fun parseBookmarksNetscapeHtml(rawHtml: String): ParsedNetscapeHtml {
+            if (rawHtml.isBlank()) return ParsedNetscapeHtml(emptyList(), 0)
+
+            val tokenRegex = Regex(
+                pattern = "(?is)<(/?)(dl|h3|a)\\b([^>]*)>(?:(.*?)</\\2>)?",
+            )
+            val hrefRegex = Regex("(?is)\\bhref\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))")
+            val addDateRegex = Regex("(?is)\\badd_date\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s>]+))")
+            val stripTagsRegex = Regex("<[^>]+>")
+
+            val folderStack = ArrayDeque<String>()
+            var pendingFolder: String? = null
+            var rootDlSeen = false
+            val items = mutableListOf<BookmarkItem>()
+            var skipped = 0
+
+            for (match in tokenRegex.findAll(rawHtml)) {
+                val isClosing = match.groupValues[1] == "/"
+                val tag = match.groupValues[2].lowercase()
+                val attrs = match.groupValues[3]
+                val innerRaw = match.groupValues[4]
+
+                when (tag) {
+                    "dl" -> {
+                        if (!isClosing) {
+                            if (!rootDlSeen) {
+                                rootDlSeen = true
+                                folderStack.addLast(DEFAULT_FOLDER)
+                            } else {
+                                val nextFolder = pendingFolder?.takeIf { it.isNotBlank() }
+                                    ?: folderStack.lastOrNull()
+                                    ?: DEFAULT_FOLDER
+                                folderStack.addLast(nextFolder)
+                            }
+                            pendingFolder = null
+                        } else if (folderStack.isNotEmpty()) {
+                            folderStack.removeLast()
+                            pendingFolder = null
+                        }
+                    }
+
+                    "h3" -> {
+                        if (!isClosing) {
+                            val titleText = unescapeHtml(
+                                innerRaw.replace(stripTagsRegex, "").trim(),
+                            )
+                            if (titleText.isNotEmpty()) {
+                                pendingFolder = titleText
+                            }
+                        }
+                    }
+
+                    "a" -> {
+                        if (isClosing) continue
+                        val hrefMatch = hrefRegex.find(attrs)
+                        val rawHref = hrefMatch?.let { m ->
+                            m.groupValues[1].ifEmpty { m.groupValues[2] }.ifEmpty { m.groupValues[3] }
+                        }.orEmpty()
+                        val decodedUrl = unescapeHtml(rawHref).trim()
+                        if (isDisallowedBookmarkUrl(decodedUrl)) {
+                            skipped++
+                            continue
+                        }
+
+                        val rawTitle = unescapeHtml(
+                            innerRaw.replace(stripTagsRegex, "").trim(),
+                        )
+                        val addDateRaw = addDateRegex.find(attrs)?.let { m ->
+                            m.groupValues[1].ifEmpty { m.groupValues[2] }.ifEmpty { m.groupValues[3] }
+                        }?.toLongOrNull()
+                        val createdAt = when {
+                            addDateRaw == null || addDateRaw <= 0L -> System.currentTimeMillis()
+                            addDateRaw < 10_000_000_000L -> addDateRaw * 1000L
+                            else -> addDateRaw
+                        }
+                        val folder = folderStack.lastOrNull()?.takeIf { it.isNotBlank() } ?: DEFAULT_FOLDER
+                        items.add(
+                            BookmarkItem(
+                                title = rawTitle.ifBlank { decodedUrl },
+                                url = decodedUrl,
+                                folder = folder,
+                                createdAt = createdAt,
+                            ),
+                        )
+                    }
+                }
+            }
+            return ParsedNetscapeHtml(items = items, skippedCount = skipped)
+        }
 
         fun serializeBookmarksJson(
             items: List<BookmarkItem>,

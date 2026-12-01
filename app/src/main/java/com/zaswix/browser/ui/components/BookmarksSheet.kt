@@ -3,6 +3,7 @@ package com.zaswix.browser.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,6 +22,8 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -58,10 +61,14 @@ fun BookmarksSheet(
     onRemoveBookmark: (String) -> Unit,
     onImportJson: () -> Unit,
     onExportJson: () -> Unit,
+    onImportHtml: () -> Unit = {},
+    onExportHtml: () -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var filterQuery by remember { mutableStateOf("") }
     var selectedFolder by remember { mutableStateOf<String?>(null) }
+    var showImportMenu by remember { mutableStateOf(false) }
+    var showExportMenu by remember { mutableStateOf(false) }
 
     val folders = remember(bookmarks) {
         bookmarks.map { it.folder.trim() }
@@ -109,52 +116,98 @@ fun BookmarksSheet(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = onImportJson,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("bookmarks_import_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.FileUpload,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.bookmarks_import_json),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.padding(start = 4.dp),
-                        )
+                    Box {
+                        OutlinedButton(
+                            onClick = { showImportMenu = true },
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("bookmarks_import_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FileUpload,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.bookmarks_import_json),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.padding(start = 4.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showImportMenu,
+                            onDismissRequest = { showImportMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.bookmarks_format_zaswix_backup)) },
+                                onClick = {
+                                    showImportMenu = false
+                                    onImportJson()
+                                },
+                                modifier = Modifier.testTag("bookmarks_import_json_option"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.bookmarks_format_html)) },
+                                onClick = {
+                                    showImportMenu = false
+                                    onImportHtml()
+                                },
+                                modifier = Modifier.testTag("bookmarks_import_html_option"),
+                            )
+                        }
                     }
-                    OutlinedButton(
-                        onClick = onExportJson,
-                        enabled = bookmarks.isNotEmpty(),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("bookmarks_export_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.FileDownload,
-                            contentDescription = null,
-                            tint = if (bookmarks.isNotEmpty()) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                            },
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = stringResource(R.string.bookmarks_export_json),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (bookmarks.isNotEmpty()) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                            },
-                            modifier = Modifier.padding(start = 4.dp),
-                        )
+                    Box {
+                        OutlinedButton(
+                            onClick = { showExportMenu = true },
+                            enabled = bookmarks.isNotEmpty(),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("bookmarks_export_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.FileDownload,
+                                contentDescription = null,
+                                tint = if (bookmarks.isNotEmpty()) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                },
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = stringResource(R.string.bookmarks_export_json),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (bookmarks.isNotEmpty()) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                },
+                                modifier = Modifier.padding(start = 4.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showExportMenu,
+                            onDismissRequest = { showExportMenu = false },
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.bookmarks_format_zaswix_backup)) },
+                                onClick = {
+                                    showExportMenu = false
+                                    onExportJson()
+                                },
+                                modifier = Modifier.testTag("bookmarks_export_json_option"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.bookmarks_format_html)) },
+                                onClick = {
+                                    showExportMenu = false
+                                    onExportHtml()
+                                },
+                                modifier = Modifier.testTag("bookmarks_export_html_option"),
+                            )
+                        }
                     }
                 }
             }

@@ -636,8 +636,52 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         emitMessage(appContext.getString(R.string.snackbar_bookmarks_import_none))
                     }
                 },
+                onFailure = { error ->
+                    val message = if (error is BookmarkRepository.FileTooLargeException) {
+                        appContext.getString(R.string.snackbar_bookmarks_html_too_large)
+                    } else {
+                        appContext.getString(R.string.snackbar_bookmarks_import_failed)
+                    }
+                    emitMessage(message)
+                },
+            )
+        }
+    }
+
+    fun exportBookmarksHtmlToUri(destinationUri: Uri) {
+        viewModelScope.launch {
+            val result = bookmarkRepository.exportHtmlToUri(destinationUri)
+            result.fold(
+                onSuccess = { count ->
+                    emitMessage(appContext.getString(R.string.snackbar_bookmarks_exported, count))
+                },
                 onFailure = {
-                    emitMessage(appContext.getString(R.string.snackbar_bookmarks_import_failed))
+                    emitMessage(appContext.getString(R.string.snackbar_bookmarks_export_failed))
+                },
+            )
+        }
+    }
+
+    fun importBookmarksHtmlFromUri(sourceUri: Uri) {
+        viewModelScope.launch {
+            val result = bookmarkRepository.importHtmlFromUri(sourceUri)
+            result.fold(
+                onSuccess = { summary ->
+                    emitMessage(
+                        appContext.getString(
+                            R.string.snackbar_bookmarks_html_imported,
+                            summary.imported,
+                            summary.skipped,
+                        ),
+                    )
+                },
+                onFailure = { error ->
+                    val message = if (error is BookmarkRepository.FileTooLargeException) {
+                        appContext.getString(R.string.snackbar_bookmarks_html_too_large)
+                    } else {
+                        appContext.getString(R.string.snackbar_bookmarks_html_import_failed)
+                    }
+                    emitMessage(message)
                 },
             )
         }
