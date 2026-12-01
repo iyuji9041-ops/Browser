@@ -106,9 +106,9 @@ class ExtensionUpdateWorker(
         controller.list().accept(
             { list ->
                 if (continuation.isActive) {
-                    // Never attempt remote AMO updates for the built-in zaswix-reader extension.
+                    // Never attempt remote AMO updates for built-in internal extensions.
                     val userOnly = list.orEmpty()
-                        .filterNot { it.id == ExtensionManager.INTERNAL_READER_EXTENSION_ID }
+                        .filterNot { ExtensionManager.isBuiltInExtensionId(it.id) }
                     continuation.resume(userOnly)
                 }
             },

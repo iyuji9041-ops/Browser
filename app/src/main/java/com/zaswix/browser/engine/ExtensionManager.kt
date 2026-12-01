@@ -264,7 +264,7 @@ class ExtensionManager(
                     { list ->
                         if (continuation.isActive) {
                             val filtered = list.orEmpty()
-                                .filterNot { it.id == INTERNAL_READER_EXTENSION_ID }
+                                .filterNot { isBuiltInExtensionId(it.id) }
                             continuation.resume(filtered)
                         }
                     },
@@ -450,7 +450,7 @@ class ExtensionManager(
                     { list ->
                         if (continuation.isActive) {
                             continuation.resume(
-                                list.orEmpty().filterNot { it.id == INTERNAL_READER_EXTENSION_ID },
+                                list.orEmpty().filterNot { isBuiltInExtensionId(it.id) },
                             )
                         }
                     },
@@ -626,6 +626,13 @@ class ExtensionManager(
     companion object {
         const val AMO_ANDROID_HOME_URL = "https://addons.mozilla.org/en-US/android/"
         const val INTERNAL_READER_EXTENSION_ID = "zaswix-reader@zaswix.browser"
+        const val INTERNAL_MEDIA_EXTENSION_ID = "zaswix-media@zaswix.browser"
+        private val INTERNAL_EXTENSION_IDS = setOf(
+            INTERNAL_READER_EXTENSION_ID,
+            INTERNAL_MEDIA_EXTENSION_ID,
+        )
+
+        fun isBuiltInExtensionId(id: String): Boolean = id in INTERNAL_EXTENSION_IDS
         const val UBLOCK_ORIGIN_ID = "uBlock0@raymondhill.net"
         const val UBLOCK_ORIGIN_LATEST_XPI =
             "https://addons.mozilla.org/firefox/downloads/latest/ublock-origin/latest.xpi"

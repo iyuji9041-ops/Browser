@@ -65,6 +65,21 @@ data class FindInPageState(
     val totalMatches: Int = 0,
 )
 
+data class RawDetectedMedia(
+    val tabId: String,
+    val isPrivate: Boolean,
+    val url: String,
+    val kind: String,
+    val title: String,
+    val poster: String,
+    val pageUrl: String,
+    val frameUrl: String,
+    val durationSeconds: Double,
+    val drm: Boolean,
+    val playbackStarted: Boolean,
+    val userAgent: String,
+)
+
 data class TabsState(
     val tabs: List<BrowserTab> = emptyList(),
     val groups: List<TabGroup> = emptyList(),
@@ -96,6 +111,9 @@ class TabManager(
     private val onSessionDetached: (GeckoSession) -> Unit = {},
     private val onLastPrivateTabClosed: () -> Unit = {},
     private val siteSettingsProvider: (urlOrHost: String) -> SiteSettings = { SiteSettings(host = it) },
+    private val onMediaDetected: (RawDetectedMedia) -> Unit = {},
+    private val onMediaPlaybackStarted: (tabId: String) -> Unit = {},
+    private val onTabMediaCleared: (tabId: String) -> Unit = {},
 ) {
     private val tabStore = TabStore(appContext)
     private val _state = MutableStateFlow(TabsState())
@@ -105,9 +123,11 @@ class TabManager(
     private var currentSessionTabId: String? = null
     private var activeMediaSessionDelegate: BrowserMediaSessionDelegate? = null
     private var builtInPageToolsExtension: WebExtension? = null
+    private var builtInMediaExtension: WebExtension? = null
     private var activePageToolsPort: WebExtension.Port? = null
     private var cookieBridgePort: WebExtension.Port? = null
     private val pendingCookieRequests = ConcurrentHashMap<String, (String) -> Unit>()
+    private val cachedSessionUserAgents = ConcurrentHashMap<String, String>()
     private var darkReaderEnabled: Boolean = false
 
     // Tracks whether the most recent TARGET_WINDOW_NEW LoadRequest had a real user gesture so
@@ -120,6 +140,7 @@ class TabManager(
 
     init {
         ensureBuiltInPageToolsExtension()
+        ensureBuiltInMediaExtension()
         restoreSavedTabsOrCreateDefault()
     }
 
@@ -172,6 +193,27 @@ class TabManager(
                     attachCookieBridgeMessageDelegate(extension)
                     currentSession?.let { session ->
                         attachPageToolsMessageDelegate(session, extension)
+                    }
+                }
+            },
+            {
+                // Built-in extension unavailable in non-asset test contexts
+            },
+        )
+    }
+
+    private fun ensureBuiltInMediaExtension() {
+        runtime.webExtensionController.ensureBuiltIn(
+            INTERNAL_MEDIA_EXTENSION_URI,
+            INTERNAL_MEDIA_EXTENSION_ID,
+        ).accept(
+            { extension ->
+                if (extension != null) {
+                    builtInMediaExtension = extension
+                    val session = currentSession
+                    val tabId = currentSessionTabId
+                    if (session != null && tabId != null) {
+                        attachMediaDetectorMessageDelegate(session, extension, tabId)
                     }
                 }
             },
@@ -366,6 +408,9 @@ class TabManager(
         builtInPageToolsExtension?.let { ext ->
             attachPageToolsMessageDelegate(nextSession, ext)
         }
+        builtInMediaExtension?.let { ext ->
+            attachMediaDetectorMessageDelegate(nextSession, ext, newTab.id)
+        }
         currentSession = nextSession
         currentSessionTabId = newTab.id
 
@@ -543,6 +588,7 @@ class TabManager(
         val currentState = _state.value
         val closingIndex = currentState.tabs.indexOfFirst { it.id == tabId }
         if (closingIndex == -1) return
+        onTabMediaCleared(tabId)
 
         val remaining = currentState.tabs.filterNot { it.id == tabId }
         val wasActive = currentState.activeTabId == tabId
@@ -883,6 +929,7 @@ class TabManager(
 
     suspend fun shredAllData(): Result<Unit> {
         withContext(Dispatchers.Main.immediate) {
+            _state.value.tabs.forEach { onTabMediaCleared(it.id) }
             promptDelegate.dismissAll()
             permissionDelegate.rejectAllPending()
             closeCurrentSession(detachOnly = false)
@@ -1008,7 +1055,15 @@ class TabManager(
         builtInPageToolsExtension?.let { ext ->
             attachPageToolsMessageDelegate(session, ext)
         }
+        builtInMediaExtension?.let { ext ->
+            attachMediaDetectorMessageDelegate(session, ext, tab.id)
+        }
         session.open(runtime)
+        session.userAgent.accept({ ua ->
+            if (!ua.isNullOrBlank()) {
+                cachedSessionUserAgents[tab.id] = ua
+            }
+        }, {})
         currentSession = session
         currentSessionTabId = tab.id
         onSessionAttached(session)
@@ -1048,6 +1103,53 @@ class TabManager(
                 }
             },
             NATIVE_APP_NAME,
+        )
+    }
+
+    private fun attachMediaDetectorMessageDelegate(
+        session: GeckoSession,
+        extension: WebExtension,
+        tabId: String,
+    ) {
+        session.webExtensionController.setMessageDelegate(
+            extension,
+            object : WebExtension.MessageDelegate {
+                override fun onConnect(port: WebExtension.Port) {
+                    port.setDelegate(object : WebExtension.PortDelegate {
+                        override fun onPortMessage(message: Any, port: WebExtension.Port) {
+                            val json = message as? JSONObject ?: return
+                            when (json.optString("type")) {
+                                "playback_started" -> onMediaPlaybackStarted(tabId)
+                                "media" -> {
+                                    val url = json.optString("url").trim()
+                                    if (url.isEmpty()) return
+                                    val tab = _state.value.tabs.firstOrNull { it.id == tabId }
+                                    val isPrivate = tab?.isPrivate == true
+                                    onMediaDetected(
+                                        RawDetectedMedia(
+                                            tabId = tabId,
+                                            isPrivate = isPrivate,
+                                            url = url,
+                                            kind = json.optString("kind", "video"),
+                                            title = json.optString("title"),
+                                            poster = json.optString("poster"),
+                                            pageUrl = json.optString("pageUrl").ifBlank { tab?.url.orEmpty() },
+                                            frameUrl = json.optString("frameUrl"),
+                                            durationSeconds = json.optDouble("duration", -1.0),
+                                            drm = json.optBoolean("drm", false),
+                                            playbackStarted = json.optBoolean("playbackStarted", false),
+                                            userAgent = cachedSessionUserAgents[tabId].orEmpty(),
+                                        ),
+                                    )
+                                }
+                            }
+                        }
+
+                        override fun onDisconnect(port: WebExtension.Port) = Unit
+                    })
+                }
+            },
+            MEDIA_NATIVE_APP_NAME,
         )
     }
 
@@ -1222,6 +1324,8 @@ class TabManager(
         // 6. Progress Delegate
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
+                // Clear prior page's detected media on main-frame navigation.
+                onTabMediaCleared(tabId)
                 updateTab(tabId) { tab ->
                     tab.copy(
                         url = url,
@@ -1293,7 +1397,11 @@ class TabManager(
         private const val INTERNAL_READER_EXTENSION_ID = "zaswix-reader@zaswix.browser"
         private const val INTERNAL_READER_EXTENSION_URI =
             "resource://android/assets/extensions/zaswix-reader/"
+        private const val INTERNAL_MEDIA_EXTENSION_ID = "zaswix-media@zaswix.browser"
+        private const val INTERNAL_MEDIA_EXTENSION_URI =
+            "resource://android/assets/extensions/zaswix-media/"
         private const val NATIVE_APP_NAME = "zaswix_page_tools"
+        private const val MEDIA_NATIVE_APP_NAME = "zaswix_media"
         private const val COOKIE_BRIDGE_APP_NAME = "zaswix_cookies"
 
         /**

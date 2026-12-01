@@ -1,0 +1,27 @@
+{
+  "manifest_version": 2,
+  "name": "Zaswix Media Detector",
+  "version": "1.0.0",
+  "description": "Internal media element and stream detector for Zaswix Browser.",
+  "incognito": "spanning",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "zaswix-media@zaswix.browser"
+    }
+  },
+  "permissions": [
+    "geckoViewAddons",
+    "nativeMessaging",
+    "nativeMessagingFromContent",
+    "<all_urls>"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": true,
+      "match_about_blank": true
+    }
+  ]
+}
