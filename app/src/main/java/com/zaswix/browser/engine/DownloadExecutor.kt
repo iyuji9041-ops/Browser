@@ -328,11 +328,115 @@ object DownloadExecutor {
         targetUrl: String,
         repository: BrowserRepository,
         cookie: String? = null,
+        selectedVariant: com.zaswix.browser.data.HlsVariant? = null,
         onPrivateProgress: (DownloadRecord) -> Unit = {},
     ): Result<String> {
         return runCatching {
             if (media.drm) {
                 throw UnsupportedMediaStreamException("Protected content, cannot be downloaded")
+            }
+
+            if (media.mediaType == com.zaswix.browser.data.DetectedMediaType.YTDLP) {
+                val chosenFormat = selectedVariant?.formatSelector.orEmpty()
+                val chosenAudio = selectedVariant?.audioFormat.orEmpty()
+                val baseMime = if (chosenAudio == "mp3") {
+                    "audio/mpeg"
+                } else if (chosenAudio.isNotEmpty()) {
+                    "audio/mp4"
+                } else {
+                    "video/mp4"
+                }
+                val fileName = resolveDetectedMediaFileName(media.title, media.url, baseMime)
+                if (media.isPrivate) {
+                    return@runCatching withContext(Dispatchers.IO) {
+                        val downloadId = UUID.randomUUID().toString()
+                        val workDir = File(context.filesDir, "$PRIVATE_DOWNLOADS_DIR/.ytdlp_$downloadId")
+                        var record = DownloadRecord(
+                            id = downloadId,
+                            fileName = fileName,
+                            url = media.url,
+                            mimeType = baseMime,
+                            status = DownloadStatus.DOWNLOADING,
+                            isPrivate = true,
+                            streamType = "ytdlp",
+                        )
+                        onPrivateProgress(record)
+                        try {
+                            val result = YtDlpMediaEngine.downloadWithYtDlp(
+                                context = context,
+                                pageUrl = media.url,
+                                formatSelector = chosenFormat,
+                                audioFormat = chosenAudio,
+                                workDir = workDir,
+                                userAgent = media.userAgent,
+                                cookie = cookie,
+                                referer = media.referer,
+                                isPrivate = true,
+                                processId = downloadId,
+                                onProgress = { pct, stagingBytes ->
+                                    record = record.copy(
+                                        bytesDownloaded = stagingBytes,
+                                        progressPercent = pct,
+                                    )
+                                    onPrivateProgress(record)
+                                },
+                            )
+                            val (uri, outStream, targetFile) = openPrivateDestinationStream(context, result.fileName)
+                            result.outputFile.inputStream().use { input ->
+                                outStream.use { output ->
+                                    input.copyTo(output, bufferSize = 32 * 1024)
+                                    output.flush()
+                                }
+                            }
+                            record = record.copy(
+                                fileName = targetFile.name,
+                                mimeType = result.mimeType,
+                                contentUri = uri.toString(),
+                                bytesDownloaded = result.totalBytes,
+                                totalBytes = result.totalBytes,
+                                progressPercent = 100,
+                                status = DownloadStatus.COMPLETED,
+                            )
+                            onPrivateProgress(record)
+                            targetFile.name
+                        } catch (e: Throwable) {
+                            YtDlpMediaEngine.cancelProcess(downloadId)
+                            if (e !is CancellationException) {
+                                onPrivateProgress(
+                                    record.copy(
+                                        status = DownloadStatus.FAILED,
+                                        errorMessage = e.localizedMessage ?: "Download failed",
+                                    ),
+                                )
+                            }
+                            throw e
+                        } finally {
+                            runCatching { workDir.deleteRecursively() }
+                        }
+                    }
+                }
+
+                val record = DownloadRecord(
+                    id = UUID.randomUUID().toString(),
+                    fileName = fileName,
+                    url = media.url,
+                    mimeType = baseMime,
+                    userAgent = media.userAgent,
+                    referer = media.referer,
+                    status = DownloadStatus.DOWNLOADING,
+                    isPrivate = false,
+                    relativeSubdir = DETECTED_MEDIA_SUBDIR,
+                    streamType = "ytdlp",
+                    formatSelector = chosenFormat,
+                    audioFormat = chosenAudio,
+                )
+                repository.upsertDownload(record, persistImmediately = true)
+                DownloadForegroundService.startOrResume(
+                    context = context.applicationContext,
+                    downloadId = record.id,
+                    cookie = cookie,
+                )
+                return@runCatching fileName
             }
 
             var resolvedUrl = targetUrl
@@ -664,7 +768,8 @@ object DownloadExecutor {
         return when (type) {
             com.zaswix.browser.data.DetectedMediaType.MP4,
             com.zaswix.browser.data.DetectedMediaType.HLS,
-            com.zaswix.browser.data.DetectedMediaType.VIDEO -> "video/mp4"
+            com.zaswix.browser.data.DetectedMediaType.VIDEO,
+            com.zaswix.browser.data.DetectedMediaType.YTDLP -> "video/mp4"
             com.zaswix.browser.data.DetectedMediaType.MP3 -> "audio/mpeg"
             com.zaswix.browser.data.DetectedMediaType.AUDIO -> "audio/mp4"
             com.zaswix.browser.data.DetectedMediaType.DASH -> "application/dash+xml"

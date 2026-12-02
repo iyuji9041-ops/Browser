@@ -112,6 +112,8 @@ dependencies {
   implementation(libs.androidx.work.runtime.ktx)
   implementation(libs.androidx.biometric)
   implementation(libs.geckoview)
+  implementation(libs.youtubedl.library)
+  implementation(libs.youtubedl.ffmpeg)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
 

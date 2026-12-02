@@ -136,7 +136,12 @@
       mediaOwner && mediaOwner !== el ? mediaOwner.src : null,
     ];
 
+    let hasBlobSource = false;
     for (const candidate of rawCandidates) {
+      if (candidate && typeof candidate === "string" && candidate.trim().toLowerCase().startsWith("blob:")) {
+        hasBlobSource = true;
+        continue;
+      }
       const resolvedUrl = resolveHttpUrl(candidate);
       if (!resolvedUrl) continue;
       emitMedia({
@@ -151,6 +156,27 @@
         drm: hasEme,
         playbackStarted: isPlaying,
       });
+    }
+
+    // YouTube and most modern streaming players attach a blob: MSE stream to <video>.
+    // Report the page URL as an extractor-capable ytdlp candidate (while still marking EME DRM as blocked).
+    if (hasBlobSource) {
+      const pageUrl = resolveHttpUrl(getPageUrl());
+      if (pageUrl) {
+        const docTitle = String(document.title || "").replace(/\s*-\s*YouTube$/i, "").trim();
+        emitMedia({
+          type: "media",
+          url: pageUrl,
+          kind: "ytdlp",
+          title: docTitle || resolveElementTitle(mediaOwner, pageUrl),
+          poster,
+          pageUrl,
+          frameUrl: window.location.href || "",
+          duration,
+          drm: hasEme,
+          playbackStarted: isPlaying,
+        });
+      }
     }
   }
 
@@ -280,4 +306,15 @@
   } else {
     startObservers();
   }
+
+  // Re-scan after YouTube / SPA route transitions update the active video and document title.
+  const rescanAfterSpaNav = () => {
+    setTimeout(() => {
+      try {
+        scanSubtree(document);
+      } catch (_) {}
+    }, 350);
+  };
+  window.addEventListener("yt-navigate-finish", rescanAfterSpaNav, true);
+  window.addEventListener("popstate", rescanAfterSpaNav, true);
 })();

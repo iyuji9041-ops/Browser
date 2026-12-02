@@ -389,7 +389,14 @@ private fun DetectedMediaRow(
                     }
                 }
             } else {
-                if (media.isHlsMaster && media.hlsVariants.isNotEmpty()) {
+                if (media.hlsVariants.isNotEmpty()) {
+                    if (media.isEnrichingFormats) {
+                        Text(
+                            text = stringResource(R.string.detected_media_loading_qualities),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                     Box {
                         OutlinedButton(
                             onClick = { showQualityMenu = true },

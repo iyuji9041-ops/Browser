@@ -54,8 +54,13 @@ data class DownloadRecord(
     val isPrivate: Boolean = false,
     // Optional public Downloads subfolder (e.g. "Zaswix" for detected media -> Downloads/Zaswix).
     val relativeSubdir: String = "",
-    // Empty for direct HTTP files, or "hls" / "dash" for segmented streams.
+    // Empty for direct HTTP files, or "hls" / "dash" / "ytdlp" for segmented/extracted streams.
     val streamType: String = "",
+    // Optional yt-dlp format selector and audio extraction target (e.g. "m4a", "mp3").
+    val formatSelector: String = "",
+    val audioFormat: String = "",
+    // Optional explicit 0..100 progress reported when totalBytes is unknown (e.g. yt-dlp).
+    val progressPercent: Int = -1,
 )
 
 /**
@@ -352,6 +357,9 @@ class BrowserRepository internal constructor(
                         createdAt = obj.optLong("createdAt", System.currentTimeMillis()),
                         relativeSubdir = obj.optString("relativeSubdir"),
                         streamType = obj.optString("streamType"),
+                        formatSelector = obj.optString("formatSelector"),
+                        audioFormat = obj.optString("audioFormat"),
+                        progressPercent = obj.optInt("progressPercent", -1),
                     ),
                 )
             }
@@ -381,7 +389,10 @@ class BrowserRepository internal constructor(
                     .put("errorMessage", item.errorMessage)
                     .put("createdAt", item.createdAt)
                     .put("relativeSubdir", item.relativeSubdir)
-                    .put("streamType", item.streamType),
+                    .put("streamType", item.streamType)
+                    .put("formatSelector", item.formatSelector)
+                    .put("audioFormat", item.audioFormat)
+                    .put("progressPercent", item.progressPercent),
             )
         }
         writeJsonArray(downloadsFile, array)

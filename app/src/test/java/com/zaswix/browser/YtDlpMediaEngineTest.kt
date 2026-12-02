@@ -1,0 +1,95 @@
+package com.zaswix.browser
+
+import com.yausername.youtubedl_android.mapper.VideoFormat
+import com.zaswix.browser.data.DetectedMediaType
+import com.zaswix.browser.data.MediaDetectionRepository
+import com.zaswix.browser.engine.RawDetectedMedia
+import com.zaswix.browser.engine.YtDlpMediaEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class YtDlpMediaEngineTest {
+
+    @Test
+    fun `recognizes watch URLs on YouTube and streaming sites while skipping home feeds`() {
+        assertTrue(YtDlpMediaEngine.isKnownVideoPlatformUrl("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertTrue(YtDlpMediaEngine.isKnownVideoPlatformUrl("https://m.youtube.com/watch?v=abc123"))
+        assertTrue(YtDlpMediaEngine.isKnownVideoPlatformUrl("https://www.youtube.com/shorts/xyz987"))
+        assertTrue(YtDlpMediaEngine.isKnownVideoPlatformUrl("https://youtu.be/dQw4w9WgXcQ"))
+        assertTrue(YtDlpMediaEngine.isKnownVideoPlatformUrl("https://vimeo.com/123456789"))
+        assertTrue(YtDlpMediaEngine.isKnownVideoPlatformUrl("https://www.instagram.com/reel/C9xyz/"))
+        assertTrue(YtDlpMediaEngine.isKnownVideoPlatformUrl("https://x.com/user/status/1234567890"))
+
+        assertFalse(YtDlpMediaEngine.isKnownVideoPlatformUrl("https://www.youtube.com/"))
+        assertFalse(YtDlpMediaEngine.isKnownVideoPlatformUrl("https://m.youtube.com/feed/subscriptions"))
+        assertFalse(YtDlpMediaEngine.isKnownVideoPlatformUrl("https://www.google.com/search?q=cats"))
+        assertFalse(YtDlpMediaEngine.isKnownVideoPlatformUrl("about:blank"))
+    }
+
+    @Test
+    fun `builds resolution and audio variants from extracted VideoFormat list`() {
+        val pageUrl = "https://www.youtube.com/watch?v=test"
+        val audioFmt = VideoFormat().apply {
+            vcodec = "none"
+            acodec = "mp4a.40.2"
+            fileSize = 4L * 1024L * 1024L
+        }
+        val video720 = VideoFormat().apply {
+            vcodec = "avc1"
+            acodec = "none"
+            height = 720
+            fileSize = 20L * 1024L * 1024L
+        }
+        val video1080 = VideoFormat().apply {
+            vcodec = "avc1"
+            acodec = "none"
+            height = 1080
+            fileSize = 45L * 1024L * 1024L
+        }
+
+        val variants = YtDlpMediaEngine.buildVariantsFromVideoFormats(
+            pageUrl = pageUrl,
+            formats = listOf(audioFmt, video720, video1080),
+        )
+
+        assertTrue(variants.first().label.startsWith("1080p MP4"))
+        assertEquals("720p", variants[1].resolution)
+        assertTrue(variants.any { it.audioFormat == "m4a" })
+        assertTrue(variants.any { it.audioFormat == "mp3" })
+    }
+
+    @Test
+    fun `repository surfaces ytdlp candidates immediately without HEAD probe and updates SPA title`() {
+        val repo = MediaDetectionRepository(scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined))
+        val watchUrl = "https://m.youtube.com/watch?v=demo123"
+        repo.onCandidateDetected(
+            RawDetectedMedia(
+                tabId = "tab-yt",
+                isPrivate = false,
+                url = watchUrl,
+                kind = "ytdlp",
+                title = "Loading...",
+                poster = "",
+                pageUrl = watchUrl,
+                frameUrl = watchUrl,
+                durationSeconds = -1.0,
+                drm = false,
+                playbackStarted = false,
+                userAgent = "Mozilla/5.0",
+            ),
+        )
+
+        val detected = repo.mediaByTab.value["tab-yt"].orEmpty()
+        assertEquals(1, detected.size)
+        assertEquals(DetectedMediaType.YTDLP, detected.first().mediaType)
+        assertTrue(detected.first().hlsVariants.isNotEmpty())
+
+        repo.updateTitleForPage("tab-yt", watchUrl, "My YouTube Video")
+        assertEquals("My YouTube Video", repo.mediaByTab.value["tab-yt"]!!.first().title)
+    }
+}

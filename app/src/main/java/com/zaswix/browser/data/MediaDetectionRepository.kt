@@ -1,6 +1,8 @@
 package com.zaswix.browser.data
 
+import android.content.Context
 import com.zaswix.browser.engine.RawDetectedMedia
+import com.zaswix.browser.engine.YtDlpMediaEngine
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -25,6 +27,7 @@ enum class DetectedMediaType(val chipLabel: String) {
     VIDEO("VIDEO"),
     HLS("HLS"),
     DASH("DASH"),
+    YTDLP("VIDEO"),
 }
 
 data class HlsVariant(
@@ -32,6 +35,8 @@ data class HlsVariant(
     val bandwidth: Long = -1L,
     val resolution: String = "",
     val label: String,
+    val formatSelector: String = "",
+    val audioFormat: String = "",
 )
 
 data class DetectedMedia(
@@ -54,6 +59,8 @@ data class DetectedMedia(
     val playbackStarted: Boolean = false,
     val hlsVariants: List<HlsVariant> = emptyList(),
     val isHlsMaster: Boolean = false,
+    val isExtractorEnriched: Boolean = false,
+    val isEnrichingFormats: Boolean = false,
 ) {
     val isDownloadable: Boolean
         get() = !drm
@@ -131,9 +138,39 @@ class MediaDetectionRepository(
         }
 
         if (existing != null) {
-            if (raw.playbackStarted && !existing.playbackStarted) {
-                upsertMediaForTab(raw.tabId, epoch, existing.copy(playbackStarted = true))
+            var updated = existing
+            if (raw.playbackStarted && !updated.playbackStarted) {
+                updated = updated.copy(playbackStarted = true)
             }
+            if (raw.kind == "ytdlp") {
+                val incomingTitle = raw.title.trim()
+                if (incomingTitle.isNotEmpty() && !updated.isExtractorEnriched) {
+                    updated = updated.copy(title = incomingTitle)
+                }
+                if (raw.poster.isNotBlank() && updated.poster.isBlank()) {
+                    updated = updated.copy(poster = raw.poster)
+                }
+                if (raw.durationSeconds > 0.0 && updated.durationSeconds <= 0.0) {
+                    updated = updated.copy(durationSeconds = raw.durationSeconds)
+                }
+                if (raw.userAgent.isNotBlank() && updated.userAgent.isBlank()) {
+                    updated = updated.copy(userAgent = raw.userAgent)
+                }
+            }
+            if (updated != existing) {
+                upsertMediaForTab(raw.tabId, epoch, updated)
+            }
+            return
+        }
+
+        if (raw.kind == "ytdlp") {
+            // MSE/watch-page candidates resolve via yt-dlp on-demand when the user opens the
+            // media sheet rather than running Python extraction on every page navigation.
+            val item = createInitialItem(raw).copy(
+                mediaType = DetectedMediaType.YTDLP,
+                hlsVariants = YtDlpMediaEngine.defaultPresets(cleanUrl),
+            )
+            upsertMediaForTab(raw.tabId, epoch, item)
             return
         }
 
@@ -153,6 +190,76 @@ class MediaDetectionRepository(
             }
         }
         activeProbes[probeKey] = job
+    }
+
+    fun updateTitleForPage(tabId: String, pageUrl: String, newTitle: String) {
+        val clean = newTitle.trim()
+        if (clean.isEmpty()) return
+        val epoch = tabEpochs[tabId] ?: 0L
+        val current = _mediaByTab.value[tabId].orEmpty()
+        current.filter {
+            it.mediaType == DetectedMediaType.YTDLP &&
+                !it.isExtractorEnriched &&
+                (it.url == pageUrl || it.pageUrl == pageUrl)
+        }.forEach { item ->
+            upsertMediaForTab(tabId, epoch, item.copy(title = clean))
+        }
+    }
+
+    /**
+     * Fetches exact resolutions, file sizes, thumbnail, and duration via yt-dlp when the user
+     * opens DetectedMediaSheet on a watch/MSE page. Guarded by tab epoch so navigation discards stale results.
+     */
+    fun enrichYtDlpForTab(tabId: String, context: Context) {
+        val candidates = _mediaByTab.value[tabId].orEmpty()
+            .filter { it.mediaType == DetectedMediaType.YTDLP && !it.drm && !it.isExtractorEnriched && !it.isEnrichingFormats }
+        if (candidates.isEmpty()) return
+
+        val epoch = tabEpochs.getOrPut(tabId) { 0L }
+        candidates.forEach { item ->
+            val probeKey = "$tabId|ytdlp_enrich|${item.url}"
+            if (activeProbes[probeKey]?.isActive == true) return@forEach
+
+            upsertMediaForTab(tabId, epoch, item.copy(isEnrichingFormats = true))
+            val job = scope.launch {
+                try {
+                    val cookie = runCatching { cookieProvider(item.url, item.isPrivate) }.getOrNull()
+                    val metaResult = YtDlpMediaEngine.fetchVideoMetadata(
+                        context = context,
+                        pageUrl = item.url,
+                        userAgent = item.userAgent,
+                        cookie = cookie,
+                        referer = item.referer,
+                        isPrivate = item.isPrivate,
+                    )
+                    val latest = _mediaByTab.value[tabId].orEmpty().firstOrNull { it.url == item.url } ?: item
+                    metaResult.fold(
+                        onSuccess = { meta ->
+                            upsertMediaForTab(
+                                tabId,
+                                epoch,
+                                latest.copy(
+                                    title = meta.title.ifBlank { latest.title },
+                                    poster = meta.posterUrl.ifBlank { latest.poster },
+                                    durationSeconds = if (meta.durationSeconds > 0.0) meta.durationSeconds else latest.durationSeconds,
+                                    hlsVariants = if (meta.variants.isNotEmpty()) meta.variants else latest.hlsVariants,
+                                    isExtractorEnriched = true,
+                                    isEnrichingFormats = false,
+                                ),
+                            )
+                        },
+                        onFailure = {
+                            upsertMediaForTab(tabId, epoch, latest.copy(isEnrichingFormats = false))
+                        },
+                    )
+                } catch (_: CancellationException) {
+                    // Tab navigated or closed.
+                } finally {
+                    activeProbes.remove(probeKey)
+                }
+            }
+            activeProbes[probeKey] = job
+        }
     }
 
     private fun upsertMediaForTab(
@@ -404,6 +511,7 @@ class MediaDetectionRepository(
             val ct = contentType.substringBefore(';').trim().lowercase()
             val path = runCatching { URL(url).path.lowercase() }.getOrElse { url.lowercase() }
             return when {
+                kind == "ytdlp" -> DetectedMediaType.YTDLP
                 ct.contains("mpegurl") || path.endsWith(".m3u8") || kind == "hls" -> DetectedMediaType.HLS
                 ct.contains("dash+xml") || path.endsWith(".mpd") || kind == "dash" -> DetectedMediaType.DASH
                 ct == "audio/mpeg" || path.endsWith(".mp3") -> DetectedMediaType.MP3

@@ -93,6 +93,7 @@ class DownloadForegroundService : Service() {
                 val id = intent.getStringExtra(EXTRA_DOWNLOAD_ID) ?: return START_NOT_STICKY
                 pausedIds.add(id)
                 timeoutPausedIds.remove(id)
+                YtDlpMediaEngine.cancelProcess(id)
                 activeJobs.remove(id)?.cancel()
                 activeDownloadIds.remove(id)
                 serviceScope.launch {
@@ -123,6 +124,7 @@ class DownloadForegroundService : Service() {
                 cancelledIds.add(id)
                 pausedIds.remove(id)
                 timeoutPausedIds.remove(id)
+                YtDlpMediaEngine.cancelProcess(id)
                 activeJobs.remove(id)?.cancel()
                 activeDownloadIds.remove(id)
                 ephemeralCookies.remove(id)
@@ -255,10 +257,13 @@ class DownloadForegroundService : Service() {
 
             val stagingDir = File(applicationContext.filesDir, STAGING_DIR).apply { mkdirs() }
             val isHls = initialRecord.streamType == "hls"
+            val isYtDlp = initialRecord.streamType == "ytdlp"
             val partFile = if (initialRecord.tempFilePath.isNotBlank()) {
                 File(initialRecord.tempFilePath)
             } else if (isHls) {
                 File(stagingDir, "hls_${initialRecord.id}")
+            } else if (isYtDlp) {
+                File(stagingDir, "ytdlp_${initialRecord.id}")
             } else {
                 File(stagingDir, "${initialRecord.id}.part")
             }
@@ -338,6 +343,67 @@ class DownloadForegroundService : Service() {
                         tempFilePath = "",
                         bytesDownloaded = hlsResult.totalBytes,
                         totalBytes = hlsResult.totalBytes,
+                        status = DownloadStatus.COMPLETED,
+                        errorMessage = "",
+                    )
+                    repository.upsertDownload(completedRecord, persistImmediately = true)
+                    ephemeralCookies.remove(downloadId)
+                    postCompletionNotification(completedRecord.fileName, success = true)
+                    return@launch
+                }
+
+                if (isYtDlp) {
+                    var lastUiEmitMs = 0L
+                    var lastNotifMs = 0L
+                    val ytdlpResult = YtDlpMediaEngine.downloadWithYtDlp(
+                        context = applicationContext,
+                        pageUrl = currentRecord.url,
+                        formatSelector = currentRecord.formatSelector,
+                        audioFormat = currentRecord.audioFormat,
+                        workDir = partFile,
+                        userAgent = currentRecord.userAgent,
+                        cookie = cookieHeader,
+                        referer = currentRecord.referer,
+                        isPrivate = false,
+                        processId = downloadId,
+                        onProgress = { percent, stagingBytes ->
+                            val now = System.currentTimeMillis()
+                            if (now - lastUiEmitMs >= UI_EMIT_INTERVAL_MS) {
+                                lastUiEmitMs = now
+                                currentRecord = currentRecord.copy(
+                                    bytesDownloaded = stagingBytes,
+                                    progressPercent = percent,
+                                )
+                                repository.upsertDownload(currentRecord)
+                            }
+                            if (now - lastNotifMs >= NOTIF_EMIT_INTERVAL_MS) {
+                                lastNotifMs = now
+                                notificationManager.notify(
+                                    NOTIFICATION_ID_PROGRESS,
+                                    buildProgressNotification(
+                                        title = currentRecord.fileName,
+                                        progressPercent = percent,
+                                        activeCount = activeJobs.size.coerceAtLeast(1),
+                                    ),
+                                )
+                            }
+                        },
+                    )
+                    val finalUri = publishCompletedFile(
+                        partFile = ytdlpResult.outputFile,
+                        fileName = ytdlpResult.fileName,
+                        mimeType = ytdlpResult.mimeType,
+                        relativeSubdir = currentRecord.relativeSubdir,
+                    )
+                    deleteStagingFile(partFile.absolutePath)
+                    val completedRecord = currentRecord.copy(
+                        fileName = ytdlpResult.fileName,
+                        mimeType = ytdlpResult.mimeType,
+                        contentUri = finalUri.toString(),
+                        tempFilePath = "",
+                        bytesDownloaded = ytdlpResult.totalBytes,
+                        totalBytes = ytdlpResult.totalBytes,
+                        progressPercent = 100,
                         status = DownloadStatus.COMPLETED,
                         errorMessage = "",
                     )

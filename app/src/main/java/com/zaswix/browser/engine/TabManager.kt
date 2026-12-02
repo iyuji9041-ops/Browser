@@ -118,6 +118,7 @@ class TabManager(
     private val onMediaDetected: (RawDetectedMedia) -> Unit = {},
     private val onMediaPlaybackStarted: (tabId: String) -> Unit = {},
     private val onTabMediaCleared: (tabId: String) -> Unit = {},
+    private val onMediaPageTitleUpdated: (tabId: String, url: String, title: String) -> Unit = { _, _, _ -> },
 ) {
     private val tabStore = TabStore(appContext)
     private val _state = MutableStateFlow(TabsState())
@@ -1298,6 +1299,9 @@ class TabManager(
             onTitleUpdated = { id, cleanTitle ->
                 val tabSnapshot = _state.value.tabs.firstOrNull { it.id == id }
                 updateTab(id) { tab -> tab.copy(title = cleanTitle) }
+                if (tabSnapshot != null) {
+                    onMediaPageTitleUpdated(id, tabSnapshot.url, cleanTitle)
+                }
                 if (tabSnapshot != null && !tabSnapshot.isPrivate && !tabSnapshot.isBlank) {
                     scope.launch {
                         repository.updateLatestHistoryTitle(url = tabSnapshot.url, title = cleanTitle)
@@ -1367,6 +1371,12 @@ class TabManager(
                 hasUserGesture: Boolean,
             ) {
                 val nextUrl = url ?: return
+                val previousTab = _state.value.tabs.firstOrNull { it.id == tabId }
+                val routeChanged = hasSignificantUrlChange(previousTab?.url.orEmpty(), nextUrl)
+                if (routeChanged) {
+                    // Clear stale detections on SPA route transitions (e.g. clicking another YouTube video).
+                    onTabMediaCleared(tabId)
+                }
                 applySiteSettingsToSession(session, tabId, nextUrl)
                 updateTab(tabId) { tab ->
                     tab.copy(
@@ -1375,6 +1385,14 @@ class TabManager(
                         isReadingMode = false,
                         crashState = TabCrashState.NONE,
                         isSecure = OmniboxInputParser.isSecureUrl(nextUrl),
+                    )
+                }
+                if (YtDlpMediaEngine.isKnownVideoPlatformUrl(nextUrl)) {
+                    emitPlatformWatchCandidate(
+                        tabId = tabId,
+                        url = nextUrl,
+                        title = previousTab?.title.orEmpty(),
+                        isPrivate = isPrivateProvider(),
                     )
                 }
                 if (!isPrivateProvider()) {
@@ -1465,6 +1483,15 @@ class TabManager(
                         progress = if (success) 100 else 0,
                     )
                 }
+                val tabSnapshot = _state.value.tabs.firstOrNull { it.id == tabId }
+                if (success && tabSnapshot != null && YtDlpMediaEngine.isKnownVideoPlatformUrl(tabSnapshot.url)) {
+                    emitPlatformWatchCandidate(
+                        tabId = tabId,
+                        url = tabSnapshot.url,
+                        title = tabSnapshot.title,
+                        isPrivate = isPrivateProvider(),
+                    )
+                }
                 activePageToolsPort?.let { syncCurrentPageToolsState(it) }
             }
 
@@ -1508,6 +1535,36 @@ class TabManager(
                 },
             )
         }
+    }
+
+    private fun emitPlatformWatchCandidate(
+        tabId: String,
+        url: String,
+        title: String,
+        isPrivate: Boolean,
+    ) {
+        onMediaDetected(
+            RawDetectedMedia(
+                tabId = tabId,
+                isPrivate = isPrivate,
+                url = url,
+                kind = "ytdlp",
+                title = title,
+                poster = "",
+                pageUrl = url,
+                frameUrl = url,
+                durationSeconds = -1.0,
+                drm = false,
+                playbackStarted = false,
+                userAgent = cachedSessionUserAgents[tabId].orEmpty(),
+            ),
+        )
+    }
+
+    private fun hasSignificantUrlChange(oldUrl: String, newUrl: String): Boolean {
+        val prev = oldUrl.substringBefore('#').trim()
+        val next = newUrl.substringBefore('#').trim()
+        return prev.isNotEmpty() && !prev.equals(next, ignoreCase = false)
     }
 
     companion object {

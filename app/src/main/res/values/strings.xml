@@ -421,4 +421,10 @@
     <string name="cd_text_size_decrease">Decrease text size</string>
     <string name="cd_text_size_increase">Increase text size</string>
     <string name="cd_reader_mode_toggle">Toggle Reader Mode</string>
+    <string name="detected_media_loading_qualities">Fetching available resolutions…</string>
+    <string name="settings_media_update_extractor_title">Update video extractor (yt-dlp)</string>
+    <string name="settings_media_update_extractor_desc">Fetch latest extractor rules for YouTube and streaming sites</string>
+    <string name="snackbar_extractor_updated">Video extractor updated to latest version</string>
+    <string name="snackbar_extractor_uptodate">Video extractor is already up to date</string>
+    <string name="snackbar_extractor_update_failed">Could not update video extractor</string>
 </resources>

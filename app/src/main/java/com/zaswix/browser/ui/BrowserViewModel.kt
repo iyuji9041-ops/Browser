@@ -226,6 +226,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         onTabMediaCleared = { tabId ->
             mediaDetectionRepository.clearTab(tabId)
         },
+        onMediaPageTitleUpdated = { tabId, url, title ->
+            mediaDetectionRepository.updateTitleForPage(tabId, url, title)
+        },
     )
 
     private val extensionActionDelegate: ExtensionActionDelegate = ExtensionActionDelegate(
@@ -267,6 +270,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _pendingCrashReport = MutableStateFlow<String?>(null)
     val pendingCrashReport: StateFlow<String?> = _pendingCrashReport.asStateFlow()
+
+    private val _isUpdatingExtractor = MutableStateFlow(false)
+    val isUpdatingExtractor: StateFlow<Boolean> = _isUpdatingExtractor.asStateFlow()
 
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
@@ -1081,7 +1087,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 DownloadForegroundService.cancel(appContext, id)
             }
             if (normalRecord.tempFilePath.isNotBlank()) {
-                runCatching { File(normalRecord.tempFilePath).delete() }
+                runCatching { File(normalRecord.tempFilePath).deleteRecursively() }
             }
         }
         viewModelScope.launch { repository.removeDownload(id) }
@@ -1133,6 +1139,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         } else if (modal == ActiveModal.DOWNLOADS) {
             viewModelScope.launch {
                 DownloadExecutor.syncSystemDownloads(appContext, repository)
+            }
+        } else if (modal == ActiveModal.DETECTED_MEDIA) {
+            tabManager.state.value.activeTabId?.let { tabId ->
+                mediaDetectionRepository.enrichYtDlpForTab(tabId, appContext)
             }
         }
     }
@@ -1263,6 +1273,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun updateYtDlpExtractor() {
+        if (_isUpdatingExtractor.value) return
+        _isUpdatingExtractor.value = true
+        viewModelScope.launch {
+            try {
+                when (com.zaswix.browser.engine.YtDlpMediaEngine.updateExtractor(appContext)) {
+                    com.zaswix.browser.engine.YtDlpUpdateOutcome.UPDATED ->
+                        emitMessage(appContext.getString(R.string.snackbar_extractor_updated))
+                    com.zaswix.browser.engine.YtDlpUpdateOutcome.ALREADY_UP_TO_DATE ->
+                        emitMessage(appContext.getString(R.string.snackbar_extractor_uptodate))
+                    com.zaswix.browser.engine.YtDlpUpdateOutcome.FAILED ->
+                        emitMessage(appContext.getString(R.string.snackbar_extractor_update_failed))
+                }
+            } finally {
+                _isUpdatingExtractor.value = false
+            }
+        }
+    }
+
     fun downloadDetectedMedia(media: DetectedMedia, variant: HlsVariant? = null) {
         if (!media.isDownloadable) return
         val targetUrl = variant?.url ?: media.url
@@ -1277,6 +1306,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     targetUrl = targetUrl,
                     repository = repository,
                     cookie = cookie,
+                    selectedVariant = variant,
                     onPrivateProgress = { record ->
                         upsertPrivateDownload(record)
                     },

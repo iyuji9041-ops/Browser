@@ -116,6 +116,7 @@ fun BrowserScreen(
     val detectedMediaByTab by viewModel.detectedMediaByTab.collectAsStateWithLifecycle()
     val playbackStartedTabs by viewModel.playbackStartedTabs.collectAsStateWithLifecycle()
     val pendingCrashReport by viewModel.pendingCrashReport.collectAsStateWithLifecycle()
+    val isUpdatingExtractor by viewModel.isUpdatingExtractor.collectAsStateWithLifecycle()
     val omniboxSuggestions by viewModel.omniboxSuggestions.collectAsStateWithLifecycle()
     val activePrompt by viewModel.activePrompt.collectAsStateWithLifecycle()
     val pendingPopup by viewModel.pendingPopup.collectAsStateWithLifecycle()
@@ -791,6 +792,8 @@ fun BrowserScreen(
                 onToggleMediaAfterPlayback = { viewModel.setMediaButtonAfterPlaybackOnly(it) },
                 onSelectAutoplayPolicy = { viewModel.setAutoplayPolicy(it) },
                 onToggleBackgroundPlayback = { viewModel.setBackgroundPlaybackEnabled(it) },
+                isUpdatingExtractor = isUpdatingExtractor,
+                onUpdateYtDlpExtractor = { viewModel.updateYtDlpExtractor() },
                 onExportEncryptedBackup = { showExportBackupDialog = true },
                 onImportEncryptedBackup = { encryptedBackupImportLauncher.launch(arrayOf("*/*")) },
                 onOpenPasswords = { viewModel.openModal(ActiveModal.PASSWORDS) },

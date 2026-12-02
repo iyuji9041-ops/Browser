@@ -19,6 +19,8 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -64,6 +66,8 @@ fun SettingsSheet(
     onToggleMediaAfterPlayback: (Boolean) -> Unit = {},
     onSelectAutoplayPolicy: (AutoplayPolicy) -> Unit = {},
     onToggleBackgroundPlayback: (Boolean) -> Unit = {},
+    isUpdatingExtractor: Boolean = false,
+    onUpdateYtDlpExtractor: () -> Unit = {},
     onExportEncryptedBackup: () -> Unit = {},
     onImportEncryptedBackup: () -> Unit = {},
     onOpenPasswords: () -> Unit,
@@ -449,6 +453,45 @@ fun SettingsSheet(
                             onCheckedChange = onToggleBackgroundPlayback,
                             testTag = "settings_media_background_playback_switch",
                         )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            thickness = 0.5.dp,
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !isUpdatingExtractor, onClick = onUpdateYtDlpExtractor)
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                                .testTag("settings_media_update_extractor_row"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.settings_media_update_extractor_title),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = stringResource(R.string.settings_media_update_extractor_desc),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (isUpdatingExtractor) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
                     }
                 }
             }

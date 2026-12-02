@@ -240,6 +240,16 @@ fun DownloadsSheet(
                                 "${Formatter.formatShortFileSize(context, record.bytesDownloaded)} / " +
                                     Formatter.formatShortFileSize(context, record.totalBytes)
                             }
+                            (record.status == DownloadStatus.DOWNLOADING ||
+                                record.status == DownloadStatus.PAUSED) &&
+                                record.progressPercent in 0..100 -> {
+                                val bytesPart = if (record.bytesDownloaded > 0L) {
+                                    " (${Formatter.formatShortFileSize(context, record.bytesDownloaded)})"
+                                } else {
+                                    ""
+                                }
+                                "${record.progressPercent}%$bytesPart"
+                            }
                             record.bytesDownloaded > 0L -> {
                                 Formatter.formatShortFileSize(context, record.bytesDownloaded)
                             }
@@ -432,12 +442,14 @@ fun DownloadsSheet(
                                 if (record.status == DownloadStatus.DOWNLOADING ||
                                     record.status == DownloadStatus.PAUSED
                                 ) {
-                                    if (record.totalBytes > 0L) {
+                                    if (record.totalBytes > 0L || record.progressPercent in 0..100) {
+                                        val progressFraction = if (record.totalBytes > 0L) {
+                                            (record.bytesDownloaded.toFloat() / record.totalBytes.toFloat()).coerceIn(0f, 1f)
+                                        } else {
+                                            (record.progressPercent / 100f).coerceIn(0f, 1f)
+                                        }
                                         LinearProgressIndicator(
-                                            progress = {
-                                                (record.bytesDownloaded.toFloat() / record.totalBytes.toFloat())
-                                                    .coerceIn(0f, 1f)
-                                            },
+                                            progress = { progressFraction },
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .height(2.dp),
