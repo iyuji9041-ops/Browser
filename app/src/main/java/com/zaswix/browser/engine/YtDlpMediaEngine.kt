@@ -260,19 +260,42 @@ object YtDlpMediaEngine {
         )
     }
 
+    internal data class YtDlpFormatSummary(
+        val vcodec: String,
+        val acodec: String,
+        val height: Int,
+        val sizeBytes: Long,
+    )
+
     internal fun buildVariantsFromVideoFormats(
         pageUrl: String,
         formats: List<VideoFormat>,
+    ): List<HlsVariant> {
+        val summaries = formats.map { fmt ->
+            val size = fmt.fileSize.takeIf { it > 0L }
+                ?: fmt.fileSizeApproximate.takeIf { it > 0L }
+                ?: 0L
+            YtDlpFormatSummary(
+                vcodec = fmt.vcodec.orEmpty(),
+                acodec = fmt.acodec.orEmpty(),
+                height = fmt.height,
+                sizeBytes = size,
+            )
+        }
+        return buildVariantsFromFormatSummaries(pageUrl, summaries)
+    }
+
+    internal fun buildVariantsFromFormatSummaries(
+        pageUrl: String,
+        formats: List<YtDlpFormatSummary>,
     ): List<HlsVariant> {
         var bestAudioSize = 0L
         val maxVideoSizeByHeight = linkedMapOf<Int, Long>()
 
         for (fmt in formats) {
-            val vcodec = fmt.vcodec.orEmpty()
-            val acodec = fmt.acodec.orEmpty()
-            val size = fmt.fileSize.takeIf { it > 0L }
-                ?: fmt.fileSizeApproximate.takeIf { it > 0L }
-                ?: 0L
+            val vcodec = fmt.vcodec
+            val acodec = fmt.acodec
+            val size = fmt.sizeBytes
 
             val isAudioOnly = vcodec.equals("none", ignoreCase = true) && !acodec.equals("none", ignoreCase = true)
             if (isAudioOnly) {

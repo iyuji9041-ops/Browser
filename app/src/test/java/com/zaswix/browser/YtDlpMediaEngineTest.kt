@@ -1,10 +1,10 @@
 package com.zaswix.browser
 
-import com.yausername.youtubedl_android.mapper.VideoFormat
 import com.zaswix.browser.data.DetectedMediaType
 import com.zaswix.browser.data.MediaDetectionRepository
 import com.zaswix.browser.engine.RawDetectedMedia
 import com.zaswix.browser.engine.YtDlpMediaEngine
+import com.zaswix.browser.engine.YtDlpMediaEngine.YtDlpFormatSummary
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -34,25 +34,26 @@ class YtDlpMediaEngineTest {
     @Test
     fun `builds resolution and audio variants from extracted VideoFormat list`() {
         val pageUrl = "https://www.youtube.com/watch?v=test"
-        val audioFmt = VideoFormat().apply {
-            vcodec = "none"
-            acodec = "mp4a.40.2"
-            fileSize = 4L * 1024L * 1024L
-        }
-        val video720 = VideoFormat().apply {
-            vcodec = "avc1"
-            acodec = "none"
-            height = 720
-            fileSize = 20L * 1024L * 1024L
-        }
-        val video1080 = VideoFormat().apply {
-            vcodec = "avc1"
-            acodec = "none"
-            height = 1080
-            fileSize = 45L * 1024L * 1024L
-        }
+        val audioFmt = YtDlpFormatSummary(
+            vcodec = "none",
+            acodec = "mp4a.40.2",
+            height = 0,
+            sizeBytes = 4L * 1024L * 1024L,
+        )
+        val video720 = YtDlpFormatSummary(
+            vcodec = "avc1",
+            acodec = "none",
+            height = 720,
+            sizeBytes = 20L * 1024L * 1024L,
+        )
+        val video1080 = YtDlpFormatSummary(
+            vcodec = "avc1",
+            acodec = "none",
+            height = 1080,
+            sizeBytes = 45L * 1024L * 1024L,
+        )
 
-        val variants = YtDlpMediaEngine.buildVariantsFromVideoFormats(
+        val variants = YtDlpMediaEngine.buildVariantsFromFormatSummaries(
             pageUrl = pageUrl,
             formats = listOf(audioFmt, video720, video1080),
         )
