@@ -82,13 +82,18 @@ object GeckoRuntimeProvider {
 
     fun updateFontSizePercent(percent: Int) {
         val runtime = getOrNull() ?: return
+        applyFontSizePercent(runtime.settings, percent)
+    }
+
+    internal fun applyFontSizePercent(settings: GeckoRuntimeSettings, percent: Int) {
         val clamped = percent.coerceIn(75, 200)
         if (clamped == 100) {
-            runtime.settings.setAutomaticFontSizeAdjustment(true)
-            runtime.settings.setFontSizeFactor(1.0f)
+            // GeckoView throws IllegalStateException if setFontSizeFactor(...) is called while
+            // automaticFontSizeAdjustment is enabled; enabling automatic adjustment handles 100%.
+            settings.setAutomaticFontSizeAdjustment(true)
         } else {
-            runtime.settings.setAutomaticFontSizeAdjustment(false)
-            runtime.settings.setFontSizeFactor(clamped / 100f)
+            settings.setAutomaticFontSizeAdjustment(false)
+            settings.setFontSizeFactor(clamped / 100f)
         }
     }
 }
