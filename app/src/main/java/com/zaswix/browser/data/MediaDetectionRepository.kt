@@ -61,6 +61,7 @@ data class DetectedMedia(
     val isHlsMaster: Boolean = false,
     val isExtractorEnriched: Boolean = false,
     val isEnrichingFormats: Boolean = false,
+    val enrichmentError: String = "",
 ) {
     val isDownloadable: Boolean
         get() = !drm
@@ -210,9 +211,14 @@ class MediaDetectionRepository(
      * Fetches exact resolutions, file sizes, thumbnail, and duration via yt-dlp when the user
      * opens DetectedMediaSheet on a watch/MSE page. Guarded by tab epoch so navigation discards stale results.
      */
-    fun enrichYtDlpForTab(tabId: String, context: Context) {
+    fun enrichYtDlpForTab(tabId: String, context: Context, forceRetry: Boolean = false) {
         val candidates = _mediaByTab.value[tabId].orEmpty()
-            .filter { it.mediaType == DetectedMediaType.YTDLP && !it.drm && !it.isExtractorEnriched && !it.isEnrichingFormats }
+            .filter {
+                it.mediaType == DetectedMediaType.YTDLP &&
+                    !it.drm &&
+                    !it.isEnrichingFormats &&
+                    (forceRetry || !it.isExtractorEnriched)
+            }
         if (candidates.isEmpty()) return
 
         val epoch = tabEpochs.getOrPut(tabId) { 0L }
@@ -220,7 +226,11 @@ class MediaDetectionRepository(
             val probeKey = "$tabId|ytdlp_enrich|${item.url}"
             if (activeProbes[probeKey]?.isActive == true) return@forEach
 
-            upsertMediaForTab(tabId, epoch, item.copy(isEnrichingFormats = true))
+            upsertMediaForTab(
+                tabId,
+                epoch,
+                item.copy(isEnrichingFormats = true, enrichmentError = ""),
+            )
             val job = scope.launch {
                 try {
                     val cookie = runCatching { cookieProvider(item.url, item.isPrivate) }.getOrNull()
@@ -245,11 +255,19 @@ class MediaDetectionRepository(
                                     hlsVariants = if (meta.variants.isNotEmpty()) meta.variants else latest.hlsVariants,
                                     isExtractorEnriched = true,
                                     isEnrichingFormats = false,
+                                    enrichmentError = "",
                                 ),
                             )
                         },
-                        onFailure = {
-                            upsertMediaForTab(tabId, epoch, latest.copy(isEnrichingFormats = false))
+                        onFailure = { error ->
+                            upsertMediaForTab(
+                                tabId,
+                                epoch,
+                                latest.copy(
+                                    isEnrichingFormats = false,
+                                    enrichmentError = error.localizedMessage.orEmpty().take(140),
+                                ),
+                            )
                         },
                     )
                 } catch (_: CancellationException) {

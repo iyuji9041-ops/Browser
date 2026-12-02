@@ -274,6 +274,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _isUpdatingExtractor = MutableStateFlow(false)
     val isUpdatingExtractor: StateFlow<Boolean> = _isUpdatingExtractor.asStateFlow()
 
+    private val _engineStatus = MutableStateFlow("yt-dlp (Python 3.12)")
+    val engineStatus: StateFlow<String> = _engineStatus.asStateFlow()
+
+    private val _otaButtonLabel = MutableStateFlow("OTA Update")
+    val otaButtonLabel: StateFlow<String> = _otaButtonLabel.asStateFlow()
+
+    private val _otaUpdateStatus = MutableStateFlow<String?>(null)
+    val otaUpdateStatus: StateFlow<String?> = _otaUpdateStatus.asStateFlow()
+
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 6)
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
 
@@ -452,8 +461,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 DownloadExecutor.syncSystemDownloads(appContext, repository)
                 withContext(Dispatchers.IO) {
                     _pendingCrashReport.value = CrashLogManager.readLatestCrashReport(appContext)
+                    _engineStatus.value = com.zaswix.browser.engine.YtDlpMediaEngine.getEngineStatusLabel(appContext)
                 }
                 startupDataLoaded = true
+                if (preferencesFlow.value.mediaDownloadButtonEnabled &&
+                    com.zaswix.browser.engine.YtDlpMediaEngine.isOtaUpdateDue(appContext)
+                ) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        runYtDlpOtaUpdate(userInitiated = false)
+                    }
+                }
             }
         }
     }
@@ -1274,20 +1291,72 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun updateYtDlpExtractor() {
+        viewModelScope.launch {
+            runYtDlpOtaUpdate(userInitiated = true)
+        }
+    }
+
+    private suspend fun runYtDlpOtaUpdate(userInitiated: Boolean) {
         if (_isUpdatingExtractor.value) return
         _isUpdatingExtractor.value = true
-        viewModelScope.launch {
-            try {
-                when (com.zaswix.browser.engine.YtDlpMediaEngine.updateExtractor(appContext)) {
-                    com.zaswix.browser.engine.YtDlpUpdateOutcome.UPDATED ->
-                        emitMessage(appContext.getString(R.string.snackbar_extractor_updated))
-                    com.zaswix.browser.engine.YtDlpUpdateOutcome.ALREADY_UP_TO_DATE ->
-                        emitMessage(appContext.getString(R.string.snackbar_extractor_uptodate))
-                    com.zaswix.browser.engine.YtDlpUpdateOutcome.FAILED ->
-                        emitMessage(appContext.getString(R.string.snackbar_extractor_update_failed))
+        if (userInitiated) {
+            _otaButtonLabel.value = appContext.getString(R.string.ota_update_checking_short)
+            _otaUpdateStatus.value = appContext.getString(R.string.ota_update_checking_status)
+        }
+        try {
+            val result = com.zaswix.browser.engine.YtDlpMediaEngine.updateExtractorResult(appContext)
+            _engineStatus.value = com.zaswix.browser.engine.YtDlpMediaEngine.getEngineStatusLabel(appContext)
+            val versionTag = result.version?.let { "v$it" }.orEmpty()
+
+            when (result.outcome) {
+                com.zaswix.browser.engine.YtDlpUpdateOutcome.UPDATED -> {
+                    _otaButtonLabel.value = appContext.getString(R.string.ota_update_done_short)
+                    _otaUpdateStatus.value = if (versionTag.isNotEmpty()) {
+                        appContext.getString(R.string.ota_update_updated_status_version, versionTag)
+                    } else {
+                        appContext.getString(R.string.snackbar_extractor_updated)
+                    }
+                    if (activeModal.value == ActiveModal.DETECTED_MEDIA) {
+                        tabManager.state.value.activeTabId?.let { tabId ->
+                            mediaDetectionRepository.enrichYtDlpForTab(tabId, appContext, forceRetry = true)
+                        }
+                    }
+                    if (userInitiated) {
+                        emitMessage(_otaUpdateStatus.value ?: appContext.getString(R.string.snackbar_extractor_updated))
+                    }
                 }
-            } finally {
-                _isUpdatingExtractor.value = false
+                com.zaswix.browser.engine.YtDlpUpdateOutcome.ALREADY_UP_TO_DATE -> {
+                    _otaButtonLabel.value = appContext.getString(R.string.ota_update_latest_short)
+                    _otaUpdateStatus.value = if (versionTag.isNotEmpty()) {
+                        appContext.getString(R.string.ota_update_latest_status_version, versionTag)
+                    } else {
+                        appContext.getString(R.string.snackbar_extractor_uptodate)
+                    }
+                    if (userInitiated) {
+                        emitMessage(_otaUpdateStatus.value ?: appContext.getString(R.string.snackbar_extractor_uptodate))
+                    }
+                }
+                com.zaswix.browser.engine.YtDlpUpdateOutcome.FAILED -> {
+                    if (userInitiated) {
+                        _otaButtonLabel.value = appContext.getString(R.string.ota_update_retry_short)
+                        val detail = result.errorMessage.takeIf { it.isNotBlank() }
+                        _otaUpdateStatus.value = if (detail != null) {
+                            appContext.getString(R.string.ota_update_failed_status, detail)
+                        } else {
+                            appContext.getString(R.string.snackbar_extractor_update_failed)
+                        }
+                        emitMessage(appContext.getString(R.string.snackbar_extractor_update_failed))
+                    }
+                }
+            }
+        } finally {
+            _isUpdatingExtractor.value = false
+            if (userInitiated) {
+                delay(3500L)
+                _otaButtonLabel.value = appContext.getString(R.string.ota_update_button_label)
+            } else if (_otaButtonLabel.value != appContext.getString(R.string.ota_update_button_label)) {
+                delay(3500L)
+                _otaButtonLabel.value = appContext.getString(R.string.ota_update_button_label)
             }
         }
     }

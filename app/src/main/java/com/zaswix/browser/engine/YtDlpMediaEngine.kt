@@ -37,15 +37,28 @@ enum class YtDlpUpdateOutcome {
     FAILED,
 }
 
+data class YtDlpUpdateResult(
+    val outcome: YtDlpUpdateOutcome,
+    val version: String? = null,
+    val channel: String = "",
+    val errorMessage: String = "",
+)
+
 /**
  * Lazy wrapper around junkfood02/youtubedl-android (yt-dlp + FFmpeg).
  * Never initializes Python/FFmpeg during cold start; initializes on first video extraction,
- * download, or user-initiated updater check. Supports private-mode (--no-cache-dir) and
- * clean subprocess cancellation via destroyProcessById.
+ * download, or user-initiated updater check. Supports private-mode (--no-cache-dir),
+ * automatic NIGHTLY -> STABLE OTA updates when bundled binary is outdated, and clean
+ * subprocess cancellation via destroyProcessById.
  */
 object YtDlpMediaEngine {
 
     private val initMutex = Mutex()
+    private val updateMutex = Mutex()
+
+    private const val OTA_PREFS_NAME = "zaswix_ytdlp_ota"
+    private const val KEY_LAST_OTA_CHECK_MS = "last_ota_check_ms"
+    private const val AUTO_OTA_INTERVAL_MS = 24L * 60L * 60L * 1000L
 
     @Volatile
     private var initialized: Boolean = false
@@ -59,11 +72,119 @@ object YtDlpMediaEngine {
             if (initialized) return
             withContext(Dispatchers.IO) {
                 val appCtx = context.applicationContext
+                // Discard any stale Python 3.8 environment directory left by older builds.
+                cleanLegacyPythonEnvironment(appCtx)
                 YoutubeDL.getInstance().init(appCtx)
                 FFmpeg.getInstance().init(appCtx)
                 initialized = true
             }
         }
+    }
+
+    private fun cleanLegacyPythonEnvironment(context: Context) {
+        runCatching {
+            val ytdlDir = File(context.noBackupFilesDir, "youtubedl-android")
+            val legacyPython = File(ytdlDir, "packages/python/usr/lib/python3.8")
+            if (legacyPython.exists()) {
+                ytdlDir.deleteRecursively()
+            }
+        }
+    }
+
+    fun getInstalledVersion(context: Context): String? {
+        val raw = runCatching {
+            YoutubeDL.getInstance().version(context.applicationContext)
+        }.getOrNull()?.trim()
+        return raw?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+    }
+
+    fun getEngineStatusLabel(context: Context): String {
+        return formatEngineStatusLabel(getInstalledVersion(context))
+    }
+
+    internal fun formatEngineStatusLabel(version: String?): String {
+        val clean = version?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+        return if (clean != null) {
+            "yt-dlp v$clean (Python 3.12)"
+        } else {
+            "yt-dlp (Bundled • Tap OTA Update)"
+        }
+    }
+
+    fun isOtaUpdateDue(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (getInstalledVersion(context) == null) return true
+        val prefs = context.applicationContext.getSharedPreferences(OTA_PREFS_NAME, Context.MODE_PRIVATE)
+        val lastCheckMs = prefs.getLong(KEY_LAST_OTA_CHECK_MS, 0L)
+        return lastCheckMs <= 0L || (nowMs - lastCheckMs) >= AUTO_OTA_INTERVAL_MS
+    }
+
+    private fun recordOtaCheckTimestamp(context: Context, nowMs: Long = System.currentTimeMillis()) {
+        runCatching {
+            context.applicationContext
+                .getSharedPreferences(OTA_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putLong(KEY_LAST_OTA_CHECK_MS, nowMs)
+                .apply()
+        }
+    }
+
+    /**
+     * Canonicalizes watch URLs (stripping playlist/tracking parameters such as ?si=, &list=,
+     * &index= on YouTube and tracking queries on social platforms) so yt-dlp resolves a single video fast.
+     */
+    fun sanitizeUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return trimmed
+        val scheme = parsed.scheme?.lowercase(Locale.US)?.takeIf { it == "http" || it == "https" } ?: return trimmed
+        val host = parsed.host?.lowercase(Locale.US)?.removePrefix("www.") ?: return trimmed
+        val path = parsed.path.orEmpty()
+        val rawQuery = parsed.rawQuery.orEmpty()
+
+        return when {
+            host == "youtu.be" -> {
+                val id = path.trim('/').substringBefore('/')
+                if (id.isNotEmpty()) "https://www.youtube.com/watch?v=$id" else trimmed
+            }
+            host == "youtube.com" || host == "m.youtube.com" || host == "music.youtube.com" -> {
+                when {
+                    path.startsWith("/shorts/") -> {
+                        val id = path.removePrefix("/shorts/").substringBefore('/').substringBefore('?')
+                        if (id.isNotEmpty()) "https://www.youtube.com/watch?v=$id" else trimmed
+                    }
+                    path.startsWith("/live/") -> {
+                        val id = path.removePrefix("/live/").substringBefore('/').substringBefore('?')
+                        if (id.isNotEmpty()) "https://www.youtube.com/watch?v=$id" else trimmed
+                    }
+                    else -> {
+                        val vParam = rawQuery.split('&')
+                            .firstOrNull { it.startsWith("v=") }
+                            ?.substringAfter("v=")
+                            ?.substringBefore('&')
+                            .orEmpty()
+                        if (vParam.isNotEmpty()) "https://www.youtube.com/watch?v=$vParam" else trimmed
+                    }
+                }
+            }
+            host == "x.com" || host == "twitter.com" || host == "mobile.twitter.com" -> {
+                if (path.contains("/status/")) "$scheme://$host$path" else trimmed
+            }
+            else -> trimmed
+        }
+    }
+
+    internal fun looksLikeOutdatedExtractorError(message: String?): Boolean {
+        val lower = message?.lowercase(Locale.US).orEmpty()
+        if (lower.isBlank()) return false
+        return lower.contains("older than") ||
+            lower.contains("update yt-dlp") ||
+            lower.contains("please update") ||
+            lower.contains("unable to extract") ||
+            lower.contains("n challenge") ||
+            lower.contains("nsig") ||
+            lower.contains("signature extraction") ||
+            lower.contains("requested format is not available") ||
+            lower.contains("http error 403")
     }
 
     suspend fun fetchVideoMetadata(
@@ -74,37 +195,74 @@ object YtDlpMediaEngine {
         referer: String,
         isPrivate: Boolean,
     ): Result<YtDlpExtractedMetadata> = withContext(Dispatchers.IO) {
-        runCatching {
-            ensureInitialized(context)
-            val request = YoutubeDLRequest(pageUrl).apply {
-                addOption("--no-playlist")
-                if (isPrivate) {
-                    addOption("--no-cache-dir")
-                }
-                if (userAgent.isNotBlank()) {
-                    addOption("--user-agent", userAgent)
-                }
-                if (referer.isNotBlank()) {
-                    addOption("--referer", referer)
-                }
-                if (!cookie.isNullOrBlank()) {
-                    addOption("--add-header", "Cookie:$cookie")
-                }
+        val cleanUrl = sanitizeUrl(pageUrl)
+        val firstAttempt = runMetadataFetch(
+            context = context,
+            cleanUrl = cleanUrl,
+            userAgent = userAgent,
+            cookie = cookie,
+            referer = referer,
+            isPrivate = isPrivate,
+        )
+        val firstError = firstAttempt.exceptionOrNull()
+        if (firstError != null && looksLikeOutdatedExtractorError(firstError.message)) {
+            // Auto-upgrade yt-dlp once on extractor/version failures and retry immediately.
+            val updateRes = updateExtractorResult(context)
+            if (updateRes.outcome == YtDlpUpdateOutcome.UPDATED) {
+                return@withContext runMetadataFetch(
+                    context = context,
+                    cleanUrl = cleanUrl,
+                    userAgent = userAgent,
+                    cookie = cookie,
+                    referer = referer,
+                    isPrivate = isPrivate,
+                )
             }
-            val info = YoutubeDL.getInstance().getInfo(request)
-            val title = info.title?.trim()?.takeIf { it.isNotEmpty() }.orEmpty()
-            val poster = info.thumbnail?.trim()?.takeIf {
-                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
-            }.orEmpty()
-            val duration = info.duration.toDouble().let { if (it > 0.0) it else -1.0 }
-            val variants = buildVariantsFromVideoFormats(pageUrl, info.formats.orEmpty())
-            YtDlpExtractedMetadata(
-                title = title,
-                posterUrl = poster,
-                durationSeconds = duration,
-                variants = variants,
-            )
         }
+        firstAttempt
+    }
+
+    private suspend fun runMetadataFetch(
+        context: Context,
+        cleanUrl: String,
+        userAgent: String,
+        cookie: String?,
+        referer: String,
+        isPrivate: Boolean,
+    ): Result<YtDlpExtractedMetadata> = runCatching {
+        ensureInitialized(context)
+        val request = YoutubeDLRequest(cleanUrl).apply {
+            addOption("--no-playlist")
+            addOption("--no-warnings")
+            addOption("--socket-timeout", "15")
+            addOption("--retries", "3")
+            addOption("--extractor-retries", "3")
+            if (isPrivate) {
+                addOption("--no-cache-dir")
+            }
+            if (userAgent.isNotBlank()) {
+                addOption("--user-agent", userAgent)
+            }
+            if (referer.isNotBlank()) {
+                addOption("--referer", referer)
+            }
+            if (!cookie.isNullOrBlank()) {
+                addOption("--add-header", "Cookie:$cookie")
+            }
+        }
+        val info = YoutubeDL.getInstance().getInfo(request)
+        val title = info.title?.trim()?.takeIf { it.isNotEmpty() }.orEmpty()
+        val poster = info.thumbnail?.trim()?.takeIf {
+            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+        }.orEmpty()
+        val duration = info.duration.toDouble().let { if (it > 0.0) it else -1.0 }
+        val variants = buildVariantsFromVideoFormats(cleanUrl, info.formats.orEmpty())
+        YtDlpExtractedMetadata(
+            title = title,
+            posterUrl = poster,
+            durationSeconds = duration,
+            variants = variants,
+        )
     }
 
     suspend fun downloadWithYtDlp(
@@ -120,16 +278,81 @@ object YtDlpMediaEngine {
         processId: String,
         onProgress: suspend (progressPercent: Int, stagingBytes: Long) -> Unit,
     ): YtDlpDownloadResult = withContext(Dispatchers.IO) {
+        val cleanUrl = sanitizeUrl(pageUrl)
+        // If yt-dlp has never been OTA-updated yet (bundled AAR binary), pull the latest extractor
+        // before attempting download so YouTube doesn't reject/warn on an outdated binary.
+        if (getInstalledVersion(context) == null) {
+            runCatching { updateExtractorResult(context) }
+        }
+        try {
+            executeYtDlpDownload(
+                context = context,
+                cleanUrl = cleanUrl,
+                formatSelector = formatSelector,
+                audioFormat = audioFormat,
+                workDir = workDir,
+                userAgent = userAgent,
+                cookie = cookie,
+                referer = referer,
+                isPrivate = isPrivate,
+                processId = processId,
+                onProgress = onProgress,
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (err: Throwable) {
+            if (looksLikeOutdatedExtractorError(err.message)) {
+                val updateRes = runCatching { updateExtractorResult(context) }.getOrNull()
+                if (updateRes?.outcome == YtDlpUpdateOutcome.UPDATED) {
+                    workDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+                    return@withContext executeYtDlpDownload(
+                        context = context,
+                        cleanUrl = cleanUrl,
+                        formatSelector = formatSelector,
+                        audioFormat = audioFormat,
+                        workDir = workDir,
+                        userAgent = userAgent,
+                        cookie = cookie,
+                        referer = referer,
+                        isPrivate = isPrivate,
+                        processId = processId,
+                        onProgress = onProgress,
+                    )
+                }
+            }
+            throw err
+        }
+    }
+
+    private suspend fun executeYtDlpDownload(
+        context: Context,
+        cleanUrl: String,
+        formatSelector: String,
+        audioFormat: String,
+        workDir: File,
+        userAgent: String,
+        cookie: String?,
+        referer: String,
+        isPrivate: Boolean,
+        processId: String,
+        onProgress: suspend (progressPercent: Int, stagingBytes: Long) -> Unit,
+    ): YtDlpDownloadResult {
         ensureInitialized(context)
         if (!workDir.exists()) {
             workDir.mkdirs()
         }
 
         val cleanAudioExt = audioFormat.trim().lowercase(Locale.US)
-        val request = YoutubeDLRequest(pageUrl).apply {
+        val request = YoutubeDLRequest(cleanUrl).apply {
             addOption("--no-playlist")
+            addOption("--no-warnings")
             addOption("--no-mtime")
             addOption("--restrict-filenames")
+            addOption("-N", "4")
+            addOption("--retries", "8")
+            addOption("--fragment-retries", "8")
+            addOption("--extractor-retries", "3")
+            addOption("--socket-timeout", "15")
             addOption("-o", "${workDir.absolutePath}/%(title).80s.%(ext)s")
             if (isPrivate) {
                 addOption("--no-cache-dir")
@@ -188,7 +411,7 @@ object YtDlpMediaEngine {
             ?: throw IOException("yt-dlp finished without a playable output file")
 
         val mime = detectOutputMimeType(outputFile.name)
-        YtDlpDownloadResult(
+        return YtDlpDownloadResult(
             outputFile = outputFile,
             fileName = outputFile.name,
             mimeType = mime,
@@ -203,15 +426,57 @@ object YtDlpMediaEngine {
         }
     }
 
-    suspend fun updateExtractor(context: Context): YtDlpUpdateOutcome = withContext(Dispatchers.IO) {
-        runCatching {
-            ensureInitialized(context)
-            when (YoutubeDL.getInstance().updateYoutubeDL(context.applicationContext, YoutubeDL.UpdateChannel.STABLE)) {
-                YoutubeDL.UpdateStatus.DONE -> YtDlpUpdateOutcome.UPDATED
-                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> YtDlpUpdateOutcome.ALREADY_UP_TO_DATE
-                else -> YtDlpUpdateOutcome.FAILED
+    suspend fun updateExtractor(context: Context): YtDlpUpdateOutcome =
+        updateExtractorResult(context).outcome
+
+    /**
+     * Checks Nightly first (daily YouTube extractor/cipher fixes) and falls back to Stable if
+     * Nightly fails, returning the resolved outcome and installed yt-dlp version tag.
+     */
+    suspend fun updateExtractorResult(context: Context): YtDlpUpdateResult = withContext(Dispatchers.IO) {
+        updateMutex.withLock {
+            val appCtx = context.applicationContext
+            val initError = runCatching { ensureInitialized(appCtx) }.exceptionOrNull()
+            if (initError != null) {
+                return@withLock YtDlpUpdateResult(
+                    outcome = YtDlpUpdateOutcome.FAILED,
+                    version = getInstalledVersion(appCtx),
+                    errorMessage = initError.localizedMessage ?: "Engine init failed",
+                )
             }
-        }.getOrDefault(YtDlpUpdateOutcome.FAILED)
+
+            val channels = listOf(
+                "NIGHTLY" to YoutubeDL.UpdateChannel.NIGHTLY,
+                "STABLE" to YoutubeDL.UpdateChannel.STABLE,
+            )
+            var lastError = ""
+            for ((channelName, channel) in channels) {
+                val statusResult = runCatching {
+                    YoutubeDL.getInstance().updateYoutubeDL(appCtx, channel)
+                }
+                if (statusResult.isSuccess) {
+                    recordOtaCheckTimestamp(appCtx)
+                    val version = getInstalledVersion(appCtx)
+                    val outcome = when (statusResult.getOrNull()) {
+                        YoutubeDL.UpdateStatus.DONE -> YtDlpUpdateOutcome.UPDATED
+                        YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> YtDlpUpdateOutcome.ALREADY_UP_TO_DATE
+                        else -> YtDlpUpdateOutcome.ALREADY_UP_TO_DATE
+                    }
+                    return@withLock YtDlpUpdateResult(
+                        outcome = outcome,
+                        version = version,
+                        channel = channelName,
+                    )
+                } else {
+                    lastError = statusResult.exceptionOrNull()?.localizedMessage.orEmpty()
+                }
+            }
+            YtDlpUpdateResult(
+                outcome = YtDlpUpdateOutcome.FAILED,
+                version = getInstalledVersion(appCtx),
+                errorMessage = lastError.ifBlank { "Network or GitHub release check failed" },
+            )
+        }
     }
 
     fun defaultPresets(pageUrl: String): List<HlsVariant> {

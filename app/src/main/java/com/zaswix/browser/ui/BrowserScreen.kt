@@ -117,6 +117,9 @@ fun BrowserScreen(
     val playbackStartedTabs by viewModel.playbackStartedTabs.collectAsStateWithLifecycle()
     val pendingCrashReport by viewModel.pendingCrashReport.collectAsStateWithLifecycle()
     val isUpdatingExtractor by viewModel.isUpdatingExtractor.collectAsStateWithLifecycle()
+    val engineStatus by viewModel.engineStatus.collectAsStateWithLifecycle()
+    val otaButtonLabel by viewModel.otaButtonLabel.collectAsStateWithLifecycle()
+    val otaUpdateStatus by viewModel.otaUpdateStatus.collectAsStateWithLifecycle()
     val omniboxSuggestions by viewModel.omniboxSuggestions.collectAsStateWithLifecycle()
     val activePrompt by viewModel.activePrompt.collectAsStateWithLifecycle()
     val pendingPopup by viewModel.pendingPopup.collectAsStateWithLifecycle()
@@ -793,6 +796,9 @@ fun BrowserScreen(
                 onSelectAutoplayPolicy = { viewModel.setAutoplayPolicy(it) },
                 onToggleBackgroundPlayback = { viewModel.setBackgroundPlaybackEnabled(it) },
                 isUpdatingExtractor = isUpdatingExtractor,
+                engineStatus = engineStatus,
+                otaButtonLabel = otaButtonLabel,
+                otaUpdateStatus = otaUpdateStatus,
                 onUpdateYtDlpExtractor = { viewModel.updateYtDlpExtractor() },
                 onExportEncryptedBackup = { showExportBackupDialog = true },
                 onImportEncryptedBackup = { encryptedBackupImportLauncher.launch(arrayOf("*/*")) },
@@ -947,6 +953,11 @@ fun BrowserScreen(
                     viewModel.dismissModal()
                     viewModel.openLinkInNewTab(url)
                 },
+                engineStatus = engineStatus,
+                otaButtonLabel = otaButtonLabel,
+                otaUpdateStatus = otaUpdateStatus,
+                isUpdatingExtractor = isUpdatingExtractor,
+                onOtaUpdate = { viewModel.updateYtDlpExtractor() },
             )
         }
 

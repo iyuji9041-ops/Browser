@@ -67,6 +67,9 @@ fun SettingsSheet(
     onSelectAutoplayPolicy: (AutoplayPolicy) -> Unit = {},
     onToggleBackgroundPlayback: (Boolean) -> Unit = {},
     isUpdatingExtractor: Boolean = false,
+    engineStatus: String = "yt-dlp (Python 3.12)",
+    otaButtonLabel: String = "OTA Update",
+    otaUpdateStatus: String? = null,
     onUpdateYtDlpExtractor: () -> Unit = {},
     onExportEncryptedBackup: () -> Unit = {},
     onImportEncryptedBackup: () -> Unit = {},
@@ -457,41 +460,16 @@ fun SettingsSheet(
                             color = MaterialTheme.colorScheme.outlineVariant,
                             thickness = 0.5.dp,
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable(enabled = !isUpdatingExtractor, onClick = onUpdateYtDlpExtractor)
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                                .testTag("settings_media_update_extractor_row"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = stringResource(R.string.settings_media_update_extractor_title),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = stringResource(R.string.settings_media_update_extractor_desc),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            if (isUpdatingExtractor) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp,
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
+                        YtDlpOtaCard(
+                            engineStatus = engineStatus,
+                            otaButtonLabel = otaButtonLabel,
+                            otaUpdateStatus = otaUpdateStatus,
+                            isUpdatingExtractor = isUpdatingExtractor,
+                            onOtaUpdate = onUpdateYtDlpExtractor,
+                            compact = false,
+                            testTagPrefix = "settings_media_update_extractor",
+                            modifier = Modifier.padding(12.dp),
+                        )
                     }
                 }
             }

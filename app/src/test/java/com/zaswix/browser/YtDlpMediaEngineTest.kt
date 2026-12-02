@@ -93,4 +93,41 @@ class YtDlpMediaEngineTest {
         repo.updateTitleForPage("tab-yt", watchUrl, "My YouTube Video")
         assertEquals("My YouTube Video", repo.mediaByTab.value["tab-yt"]!!.first().title)
     }
+
+    @Test
+    fun `sanitizeUrl canonicalizes YouTube watch, shorts, and live links`() {
+        assertEquals(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            YtDlpMediaEngine.sanitizeUrl("https://youtu.be/dQw4w9WgXcQ?si=abc123"),
+        )
+        assertEquals(
+            "https://www.youtube.com/watch?v=xyz987",
+            YtDlpMediaEngine.sanitizeUrl("https://m.youtube.com/shorts/xyz987?feature=share"),
+        )
+        assertEquals(
+            "https://www.youtube.com/watch?v=live123",
+            YtDlpMediaEngine.sanitizeUrl("https://www.youtube.com/live/live123?pp=test"),
+        )
+        assertEquals(
+            "https://www.youtube.com/watch?v=abc123",
+            YtDlpMediaEngine.sanitizeUrl("https://m.youtube.com/watch?v=abc123&list=RDabc123&index=2"),
+        )
+    }
+
+    @Test
+    fun `detects outdated extractor errors and formats engine status cleanly`() {
+        assertTrue(YtDlpMediaEngine.looksLikeOutdatedExtractorError("WARNING: Your yt-dlp version is older than 90 days"))
+        assertTrue(YtDlpMediaEngine.looksLikeOutdatedExtractorError("ERROR: Unable to extract nsig function"))
+        assertTrue(YtDlpMediaEngine.looksLikeOutdatedExtractorError("HTTP Error 403: Forbidden"))
+        assertFalse(YtDlpMediaEngine.looksLikeOutdatedExtractorError("User cancelled download"))
+
+        assertEquals(
+            "yt-dlp v2026.12.02.020153 (Python 3.12)",
+            YtDlpMediaEngine.formatEngineStatusLabel("2026.12.02.020153"),
+        )
+        assertEquals(
+            "yt-dlp (Bundled • Tap OTA Update)",
+            YtDlpMediaEngine.formatEngineStatusLabel(null),
+        )
+    }
 }

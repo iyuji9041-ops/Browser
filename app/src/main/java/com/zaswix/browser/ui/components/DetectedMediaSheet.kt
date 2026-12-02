@@ -214,8 +214,14 @@ fun DetectedMediaSheet(
     onDownloadMedia: (DetectedMedia, HlsVariant?) -> Unit,
     onCopyLink: (String) -> Unit,
     onOpenInNewTab: (String) -> Unit,
+    engineStatus: String = "yt-dlp (Python 3.12)",
+    otaButtonLabel: String = "OTA Update",
+    otaUpdateStatus: String? = null,
+    isUpdatingExtractor: Boolean = false,
+    onOtaUpdate: () -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val hasYtDlpMedia = remember(items) { items.any { it.mediaType == DetectedMediaType.YTDLP } }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -237,6 +243,18 @@ fun DetectedMediaSheet(
                 color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
+
+            if (hasYtDlpMedia) {
+                YtDlpOtaCard(
+                    engineStatus = engineStatus,
+                    otaButtonLabel = otaButtonLabel,
+                    otaUpdateStatus = otaUpdateStatus,
+                    isUpdatingExtractor = isUpdatingExtractor,
+                    onOtaUpdate = onOtaUpdate,
+                    compact = true,
+                    testTagPrefix = "detected_media_ota",
+                )
+            }
 
             if (items.isEmpty()) {
                 Surface(
@@ -395,6 +413,14 @@ private fun DetectedMediaRow(
                             text = stringResource(R.string.detected_media_loading_qualities),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
+                        )
+                    } else if (media.enrichmentError.isNotBlank()) {
+                        Text(
+                            text = stringResource(R.string.detected_media_enrichment_hint, media.enrichmentError),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
                     Box {
