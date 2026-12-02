@@ -1,7 +1,7 @@
 # Zaswix Browser
 
-> **Current Release Stage: Alpha (`v1.0.0-alpha.1`)**
-> Zaswix Browser is currently published as an **Alpha pre-release** for real-device testing and personal dogfooding. Core browsing, downloads, encryption, and unit tests pass CI, while newly added features (media detection/HLS remuxing, deferred startup, crash recovery, and encrypted backups) are undergoing manual on-device verification before moving to Beta.
+> **Current Release Stage: Alpha (`v1.0.0-alpha.2`)**
+> Zaswix Browser is currently published as an **Alpha pre-release** for real-device testing and personal dogfooding. Core browsing, downloads, encryption, and unit tests pass CI, while newly added features (YouTube/`yt-dlp` extraction, media detection/HLS remuxing, deferred startup, crash recovery, and encrypted backups) are undergoing manual on-device verification before moving to Beta.
 
 A privacy-focused Android web browser built with **Kotlin**, **Jetpack Compose**, and **Mozilla GeckoView**.
 
@@ -9,9 +9,9 @@ A privacy-focused Android web browser built with **Kotlin**, **Jetpack Compose**
 
 Pre-release APKs are built via GitHub Actions and published on the [GitHub Releases](https://github.com/iyuji9041-ops/Browser/releases) page:
 
-- **Latest Channel**: Alpha (`v1.0.0-alpha.1`) — marked as a pre-release (`--prerelease`).
+- **Latest Channel**: Alpha (`v1.0.0-alpha.2`) — marked as a pre-release (`--prerelease`).
 - **Signing Note**: Alpha builds are currently assembled from `assembleDebug` (`debugConfig` keystore in CI) because the upload release keystore stays offline outside repository secrets. Uninstall any conflicting-signature build before installing if switching signing keys.
-- **Triggering a New Alpha Release**: Push a tag matching `v*` (for example `v1.0.0-alpha.2`) to run `.github/workflows/release.yml`, execute unit tests, assemble the APK, and publish it to GitHub Releases.
+- **Triggering a New Alpha Release**: Push a tag matching `v*` (for example `v1.0.0-alpha.3`) to run `.github/workflows/release.yml`, execute unit tests, assemble the APK, and publish it to GitHub Releases.
 
 ## Features
 

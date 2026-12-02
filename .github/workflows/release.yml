@@ -80,7 +80,7 @@ jobs:
               echo 'Pre-release APK built cleanly by GitHub Actions after running `testDebugUnitTest` and `assembleDebug`.'
               echo ""
               echo "#### What's Included in This Alpha"
-              echo '- **Media Detection & Downloader**: Built-in `zaswix-media` detector, draggable floating download button, `DetectedMediaSheet`, parallel HLS segment downloader (`AES-128` decrypt, `MediaMuxer` `.mp4` remux with `.ts` fallback) saved to `Downloads/Zaswix`, and ephemeral private-tab downloads.'
+              echo '- **YouTube & Media Downloader (`yt-dlp` + FFmpeg)**: Built-in `zaswix-media` detector + `youtubedl-android` (`0.18.1`) supporting YouTube and streaming sites (resolution/M4A/MP3 selector, in-app extractor updater), draggable floating download button, `DetectedMediaSheet`, parallel HLS segment downloader (`AES-128` decrypt, `MediaMuxer` `.mp4` remux with `.ts` fallback) saved to `Downloads/Zaswix`, and ephemeral private-tab downloads.'
               echo '- **Media Controls**: `Settings > Media` autoplay (`Allow all` / `Block audible` / `Block all`) and background playback toggle, plus recents cleanup.'
               echo '- **Crash Reporting & Recovery**: Sanitized local crash logs (`filesDir/crash_logs`, max 5, zero URLs/credentials) with launch share/dismiss dialog, plus blank-tab crash recovery fix.'
               echo '- **Startup & Memory**: Deferred `GeckoRuntime`, vault, and history loading past first frame, plus LRU background memory trimming.'
