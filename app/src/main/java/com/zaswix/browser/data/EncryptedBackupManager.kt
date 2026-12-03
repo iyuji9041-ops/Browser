@@ -45,7 +45,7 @@ class InvalidBackupException(message: String, cause: Throwable? = null) : Illega
 /**
  * Exports and imports a single passphrase-encrypted Zaswix backup archive (.zsbk) containing
  * bookmarks, app preferences, per-site settings, and optionally saved passwords.
- * Encryption uses PBKDF2WithHmacSHA256 (150,000 iterations, random 16-byte salt) + AES-256-GCM
+ * Encryption uses PBKDF2WithHmacSHA256 (600,000 iterations default, random 16-byte salt) + AES-256-GCM
  * (random 12-byte IV, authenticated header). Never logs keys, passphrases, or decrypted logins,
  * and never writes plaintext credentials to disk.
  */
@@ -57,7 +57,7 @@ object EncryptedBackupManager {
     private const val IV_BYTES = 12
     private const val KEY_BITS = 256
     private const val GCM_TAG_BITS = 128
-    internal const val DEFAULT_KDF_ITERATIONS = 150_000
+    internal const val DEFAULT_KDF_ITERATIONS = 600_000
     private const val MIN_KDF_ITERATIONS = 100_000
     private const val MAX_KDF_ITERATIONS = 2_000_000
     private const val MAX_BACKUP_FILE_BYTES = 32L * 1024L * 1024L

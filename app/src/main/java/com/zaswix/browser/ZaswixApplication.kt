@@ -2,18 +2,21 @@ package com.zaswix.browser
 
 import android.app.Application
 import com.zaswix.browser.util.CrashLogManager
-import java.lang.ref.WeakReference
 
 object MemoryTrimDispatcher {
     @Volatile
-    private var listener: WeakReference<(Int) -> Unit>? = null
+    private var listener: ((Int) -> Unit)? = null
 
     fun register(onTrim: (Int) -> Unit) {
-        listener = WeakReference(onTrim)
+        listener = onTrim
+    }
+
+    fun unregister() {
+        listener = null
     }
 
     fun dispatch(level: Int) {
-        listener?.get()?.invoke(level)
+        listener?.invoke(level)
     }
 }
 

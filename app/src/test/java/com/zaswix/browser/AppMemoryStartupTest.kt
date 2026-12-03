@@ -82,4 +82,17 @@ class AppMemoryStartupTest {
         assertTrue(repo.mediaByTab.value.containsKey("tab-1"))
         assertFalse(repo.mediaByTab.value.containsKey("tab-2"))
     }
+
+    @Test
+    fun `MemoryTrimDispatcher holds strong listener until unregistered`() {
+        var receivedLevel = -1
+        MemoryTrimDispatcher.register { level -> receivedLevel = level }
+        MemoryTrimDispatcher.dispatch(80)
+        assertEquals(80, receivedLevel)
+
+        MemoryTrimDispatcher.unregister()
+        receivedLevel = -1
+        MemoryTrimDispatcher.dispatch(60)
+        assertEquals(-1, receivedLevel)
+    }
 }

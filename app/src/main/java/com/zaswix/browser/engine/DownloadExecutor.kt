@@ -1028,19 +1028,34 @@ object DownloadExecutor {
             ?: fromUrl?.takeIf { it.isNotBlank() }
             ?: "download_${System.currentTimeMillis()}"
 
+        // Allow Unicode (e.g. Hindi) characters while stripping only filesystem-illegal & control chars.
         val sanitized = rawName
-            .replace(Regex("[^a-zA-Z0-9._ -]"), "_")
+            .replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_")
             .replace(Regex("\\.{2,}"), "_")
             .trim('.', ' ')
             .ifBlank { "download_${System.currentTimeMillis()}" }
 
-        return if (sanitized.contains('.')) {
-            sanitized
+        val dotIndex = sanitized.lastIndexOf('.')
+        val baseName: String
+        val extension: String?
+        if (dotIndex > 0 && dotIndex < sanitized.length - 1) {
+            baseName = sanitized.substring(0, dotIndex).trimEnd('.', ' ')
+            extension = sanitized.substring(dotIndex + 1).trim('.', ' ')
         } else {
-            val ext = extensionForMimeType(mimeType)
-            if (!ext.isNullOrBlank()) "$sanitized.$ext" else sanitized
+            baseName = sanitized
+            extension = extensionForMimeType(mimeType)
         }
+
+        // Truncate base name to 70 chars (up to ~210 UTF-8 bytes) while keeping extension intact.
+        val truncatedBase = baseName
+            .take(MAX_FILE_BASE_CHARS)
+            .trimEnd('.', ' ')
+            .ifBlank { "download_${System.currentTimeMillis()}" }
+
+        return if (!extension.isNullOrBlank()) "$truncatedBase.$extension" else truncatedBase
     }
+
+    private const val MAX_FILE_BASE_CHARS = 70
 
     private fun extensionForMimeType(mimeType: String): String? {
         val normalized = mimeType.substringBefore(';').trim().lowercase()

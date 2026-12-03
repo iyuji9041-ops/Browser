@@ -1714,6 +1714,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     override fun onCleared() {
+        MemoryTrimDispatcher.unregister()
         clearOmniboxSuggestions()
         extensionManager.release()
         promptDelegate.dismissAll()

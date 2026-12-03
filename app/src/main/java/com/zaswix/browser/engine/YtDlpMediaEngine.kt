@@ -9,6 +9,9 @@ import com.yausername.youtubedl_android.mapper.VideoFormat
 import com.zaswix.browser.data.HlsVariant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -59,6 +62,7 @@ object YtDlpMediaEngine {
     private const val OTA_PREFS_NAME = "zaswix_ytdlp_ota"
     private const val KEY_LAST_OTA_CHECK_MS = "last_ota_check_ms"
     private const val AUTO_OTA_INTERVAL_MS = 24L * 60L * 60L * 1000L
+    private const val PROGRESS_EMIT_INTERVAL_MS = 1_000L
 
     @Volatile
     private var initialized: Boolean = false
@@ -464,19 +468,30 @@ object YtDlpMediaEngine {
             }
         }
 
+        val progressChannel = Channel<Int>(Channel.CONFLATED)
         var lastEmitMs = 0L
         try {
-            YoutubeDL.getInstance().execute(request, processId) { progress, _, _ ->
-                val now = System.currentTimeMillis()
-                if (now - lastEmitMs >= 250L || progress >= 99.5f) {
-                    lastEmitMs = now
-                    val pct = if (progress >= 0f) progress.toInt().coerceIn(0, 100) else -1
-                    val bytesOnDisk = workDir.walkTopDown()
-                        .filter { it.isFile }
-                        .sumOf { it.length() }
-                    kotlinx.coroutines.runBlocking {
+            coroutineScope {
+                val progressJob = launch(Dispatchers.IO) {
+                    for (pct in progressChannel) {
+                        val bytesOnDisk = workDir.walkTopDown()
+                            .filter { it.isFile }
+                            .sumOf { it.length() }
                         onProgress(pct, bytesOnDisk)
                     }
+                }
+                try {
+                    YoutubeDL.getInstance().execute(request, processId) { progress, _, _ ->
+                        val now = System.currentTimeMillis()
+                        if (now - lastEmitMs >= PROGRESS_EMIT_INTERVAL_MS || progress >= 99.5f) {
+                            lastEmitMs = now
+                            val pct = if (progress >= 0f) progress.toInt().coerceIn(0, 100) else -1
+                            progressChannel.trySend(pct)
+                        }
+                    }
+                } finally {
+                    progressChannel.close()
+                    progressJob.join()
                 }
             }
         } catch (ce: CancellationException) {
@@ -486,6 +501,7 @@ object YtDlpMediaEngine {
             cancelProcess(processId)
             throw CancellationException("Download cancelled", ie)
         } finally {
+            progressChannel.close()
             runCatching { cookieFile?.delete() }
         }
 

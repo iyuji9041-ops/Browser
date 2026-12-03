@@ -1,5 +1,6 @@
 package com.zaswix.browser
 
+import com.zaswix.browser.engine.DownloadExecutor
 import com.zaswix.browser.engine.DownloadForegroundService
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -60,5 +61,48 @@ class DownloadIntegrityTest {
         )
         assertNull(DownloadForegroundService.resolveIfRangeHeader(etag = null, lastModified = ""))
         assertNull(DownloadForegroundService.resolveIfRangeHeader(etag = " ", lastModified = "  "))
+    }
+
+    @Test
+    fun `resolveFileName preserves Unicode names, blocks traversal, truncates base to 70 chars keeping extension, and falls back when blank`() {
+        val hindi = DownloadExecutor.resolveFileName(
+            url = "https://example.com/file",
+            contentDisposition = "attachment; filename=\"हिंदी_दस्तावेज़.pdf\"",
+            mimeType = "application/pdf",
+        )
+        assertEquals("हिंदी_दस्तावेज़.pdf", hindi)
+
+        val traversal = DownloadExecutor.resolveFileName(
+            url = "https://example.com/file",
+            contentDisposition = "attachment; filename=\"../../x.txt\"",
+            mimeType = "text/plain",
+        )
+        assertFalse(traversal.contains(".."))
+        assertFalse(traversal.contains("/"))
+        assertFalse(traversal.contains("\\"))
+        assertTrue(traversal.endsWith("x.txt"))
+
+        val longAscii = "a".repeat(300) + ".mp4"
+        val truncatedAscii = DownloadExecutor.resolveFileName(
+            url = "https://example.com/video",
+            contentDisposition = "attachment; filename=\"$longAscii\"",
+            mimeType = "video/mp4",
+        )
+        assertEquals("a".repeat(70) + ".mp4", truncatedAscii)
+
+        val longHindi = "अ".repeat(300) + ".pdf"
+        val truncatedHindi = DownloadExecutor.resolveFileName(
+            url = "https://example.com/doc",
+            contentDisposition = "attachment; filename=\"$longHindi\"",
+            mimeType = "application/pdf",
+        )
+        assertEquals("अ".repeat(70) + ".pdf", truncatedHindi)
+
+        val blankFallback = DownloadExecutor.resolveFileName(
+            url = "https://example.com/",
+            contentDisposition = "attachment; filename=\"   .   \"",
+            mimeType = "application/octet-stream",
+        )
+        assertTrue(blankFallback.startsWith("download_"))
     }
 }

@@ -9,12 +9,50 @@
   const HLS_EXT_REGEX = /\.m3u8$/i;
   const DASH_EXT_REGEX = /\.mpd$/i;
 
+  const INITIAL_RETRY_DELAY_MS = 2000;
+  const MAX_RETRY_DELAY_MS = 30000;
+
   let port = null;
-  try {
-    port = browser.runtime.connectNative("zaswix_media");
-  } catch (_) {
-    return;
+  let retryDelayMs = INITIAL_RETRY_DELAY_MS;
+  let retryTimerId = null;
+
+  function scheduleReconnect() {
+    if (retryTimerId !== null) {
+      return;
+    }
+    const delay = retryDelayMs;
+    retryDelayMs = Math.min(retryDelayMs * 2, MAX_RETRY_DELAY_MS);
+    retryTimerId = setTimeout(() => {
+      retryTimerId = null;
+      connectBridge();
+    }, delay);
   }
+
+  function connectBridge() {
+    if (retryTimerId !== null) {
+      clearTimeout(retryTimerId);
+      retryTimerId = null;
+    }
+    if (port !== null) {
+      return;
+    }
+    try {
+      const nextPort = browser.runtime.connectNative("zaswix_media");
+      port = nextPort;
+      retryDelayMs = INITIAL_RETRY_DELAY_MS;
+      nextPort.onDisconnect.addListener(() => {
+        if (port === nextPort) {
+          port = null;
+        }
+        scheduleReconnect();
+      });
+    } catch (_) {
+      port = null;
+      scheduleReconnect();
+    }
+  }
+
+  connectBridge();
 
   const drmElements = new WeakSet();
   const playingElements = new WeakSet();
@@ -80,7 +118,9 @@
     try {
       port.postMessage(payload);
     } catch (_) {
-      // Port disconnected during teardown
+      // Port disconnected during teardown; schedule a reconnect for subsequent media events.
+      port = null;
+      scheduleReconnect();
     }
   }
 
@@ -248,13 +288,18 @@
         playingElements.add(event.target);
         inspectMediaElement(event.target);
       }
-      try {
-        port.postMessage({
-          type: "playback_started",
-          pageUrl: getPageUrl(),
-          frameUrl: window.location.href || "",
-        });
-      } catch (_) {}
+      if (port) {
+        try {
+          port.postMessage({
+            type: "playback_started",
+            pageUrl: getPageUrl(),
+            frameUrl: window.location.href || "",
+          });
+        } catch (_) {
+          port = null;
+          scheduleReconnect();
+        }
+      }
     },
     true
   );

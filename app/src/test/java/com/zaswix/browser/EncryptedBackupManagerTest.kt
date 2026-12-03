@@ -149,4 +149,26 @@ class EncryptedBackupManagerTest {
         assertEquals("https://initial.example.com", currentBookmarks.first().url)
         assertTrue(vault.logins.value.isEmpty())
     }
+
+    @Test
+    fun `legacy backup encrypted with 150_000 iterations still decrypts cleanly`() {
+        assertEquals(600_000, EncryptedBackupManager.DEFAULT_KDF_ITERATIONS)
+        val json = EncryptedBackupManager.encodeBackupJson(
+            bookmarks = listOf(BookmarkItem(id = "legacy-1", title = "Legacy", url = "https://legacy.example.com")),
+            preferences = PrivacyPreferences(searchEngine = SearchEngine.DUCKDUCKGO),
+            logins = listOf(SavedLogin(id = "l-legacy", origin = "https://legacy.example.com", username = "bob", password = "legacy-password")),
+        )
+        val legacyEncrypted = EncryptedBackupManager.encryptPayload(
+            plaintextBytes = json.toByteArray(StandardCharsets.UTF_8),
+            passphrase = "legacy-passphrase",
+            iterations = 150_000,
+        ).getOrThrow()
+
+        val decrypted = EncryptedBackupManager.decryptPayload(legacyEncrypted, "legacy-passphrase").getOrThrow()
+        val decoded = EncryptedBackupManager.decodeBackupJson(String(decrypted, StandardCharsets.UTF_8))
+
+        assertEquals(1, decoded.bookmarks.size)
+        assertEquals("https://legacy.example.com", decoded.bookmarks.first().url)
+        assertEquals("legacy-password", decoded.logins.first().password)
+    }
 }
