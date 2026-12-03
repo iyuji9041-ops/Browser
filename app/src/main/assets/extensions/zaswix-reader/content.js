@@ -174,10 +174,11 @@
       document.querySelector("article"),
       document.querySelector("main"),
       document.querySelector('[role="main"]'),
+      document.querySelector(".article-content, .post-content, .entry-content, #content, #main-content"),
     ].filter(Boolean);
 
     for (const candidate of directCandidates) {
-      if ((candidate.innerText || "").trim().length > 260) {
+      if ((candidate.innerText || "").trim().length > 220) {
         return candidate;
       }
     }
@@ -188,11 +189,12 @@
 
     for (const el of blocks) {
       const paragraphs = el.querySelectorAll("p");
-      if (paragraphs.length < 2) continue;
+      if (paragraphs.length === 0) continue;
       let textLen = 0;
       for (const p of paragraphs) {
         textLen += (p.innerText || "").trim().length;
       }
+      if (paragraphs.length < 2 && textLen < 240) continue;
       const penalty = el.querySelectorAll("nav, footer, aside, form").length * 120;
       const score = textLen - penalty;
       if (score > bestScore) {
@@ -313,27 +315,64 @@
     const candidate = findBestContentNode();
     if (!candidate) return false;
     const text = (candidate.innerText || "").trim();
-    if (text.length < 350) return false;
+    if (text.length < 280) return false;
     const paragraphs = candidate.querySelectorAll("p");
     let meaningfulParagraphs = 0;
     for (const p of paragraphs) {
-      if ((p.innerText || "").trim().length >= 40) {
+      if ((p.innerText || "").trim().length >= 35) {
         meaningfulParagraphs++;
         if (meaningfulParagraphs >= 2) return true;
       }
     }
-    return candidate.tagName === "ARTICLE" && text.length >= 450;
+    if (candidate.tagName === "ARTICLE" || candidate.tagName === "MAIN" || candidate.getAttribute("role") === "main") {
+      return text.length >= 320;
+    }
+    return text.length >= 650;
   }
 
   let nativePort = null;
+  let lastReportedReadable = null;
+  let readabilityDebounceTimer = null;
 
-  function reportReadability() {
+  function reportReadability(force) {
     if (!nativePort) return;
+    const nextReadable = isPageReadable();
+    if (!force && nextReadable === lastReportedReadable) return;
+    lastReportedReadable = nextReadable;
     try {
-      nativePort.postMessage({ type: "READABILITY", readable: isPageReadable() });
+      nativePort.postMessage({ type: "READABILITY", readable: nextReadable });
     } catch (_) {
       // Ignore disconnected port
     }
+  }
+
+  function scheduleReadabilityCheck() {
+    if (readabilityDebounceTimer) clearTimeout(readabilityDebounceTimer);
+    readabilityDebounceTimer = setTimeout(() => {
+      reportReadability(false);
+    }, 450);
+  }
+
+  function setupDynamicReadabilityObservers() {
+    if (typeof MutationObserver === "function") {
+      const target = document.body || document.documentElement;
+      if (target) {
+        const observer = new MutationObserver(() => {
+          if (!readingModeEnabled) {
+            scheduleReadabilityCheck();
+          }
+        });
+        observer.observe(target, { childList: true, subtree: true });
+      }
+    }
+    window.addEventListener("popstate", () => {
+      lastReportedReadable = null;
+      scheduleReadabilityCheck();
+    });
+    window.addEventListener("hashchange", () => {
+      lastReportedReadable = null;
+      scheduleReadabilityCheck();
+    });
   }
 
   document.addEventListener("DOMContentLoaded", () => {
@@ -343,8 +382,14 @@
     if (readingModeEnabled) {
       applyReaderMode(true);
     }
-    reportReadability();
-    setTimeout(reportReadability, 450);
+    setupDynamicReadabilityObservers();
+    reportReadability(true);
+    setTimeout(() => reportReadability(false), 500);
+    setTimeout(() => reportReadability(false), 1600);
+  });
+
+  window.addEventListener("load", () => {
+    reportReadability(false);
   });
 
   try {
@@ -361,7 +406,7 @@
       }
     });
     nativePort.postMessage({ type: "READY" });
-    reportReadability();
+    reportReadability(true);
   } catch (_) {
     // Native messaging unavailable on restricted internal documents such as about:blank
   }

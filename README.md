@@ -1,9 +1,9 @@
 # Zaswix Browser
 
-> **Download Signed Release APK (Alpha):** [**GitHub Releases (`v1.0.0-alpha.5`)**](https://github.com/iyuji9041-ops/Browser/releases) *(Alpha builds are marked as GitHub Pre-releases, so they appear on the Releases page rather than the repository sidebar).*
+> **Download Signed Release APK (Alpha):** [**GitHub Releases (`v1.0.0-alpha.6`)**](https://github.com/iyuji9041-ops/Browser/releases) *(Alpha builds are marked as GitHub Pre-releases, so they appear on the Releases page rather than the repository sidebar).*
 
-> **Current Release Stage: Alpha (`v1.0.0-alpha.5`)**
-> Zaswix Browser is currently published as an **Alpha pre-release** for real-device testing and personal dogfooding. Core browsing, downloads, encryption, and unit tests pass CI, while newly added features (YouTube/`yt-dlp` extraction with one-tap & automatic OTA updates, media detection/HLS remuxing, deferred startup, crash recovery, and encrypted backups) are undergoing manual on-device verification before moving to Beta.
+> **Current Release Stage: Alpha (`v1.0.0-alpha.6`)**
+> Zaswix Browser is currently published as an **Alpha pre-release** for real-device testing and personal dogfooding. Core browsing, downloads, encryption, and unit tests pass CI, while newly added features (YouTube/`yt-dlp` extraction with one-tap & automatic OTA updates, Firefox-style extension ON/OFF toggle, pull-to-refresh, DoH provider selection, media detection/HLS remuxing, deferred startup, crash recovery, and encrypted backups) are undergoing manual on-device verification before moving to Beta.
 
 A privacy-focused Android web browser built with **Kotlin**, **Jetpack Compose**, and **Mozilla GeckoView**.
 
@@ -11,9 +11,9 @@ A privacy-focused Android web browser built with **Kotlin**, **Jetpack Compose**
 
 Key-signed release APKs are built via GitHub Actions and published on the [GitHub Releases](https://github.com/iyuji9041-ops/Browser/releases) page:
 
-- **Latest Channel**: Alpha ([`v1.0.0-alpha.5`](https://github.com/iyuji9041-ops/Browser/releases/tag/v1.0.0-alpha.5)) — marked as a pre-release (`--prerelease`).
+- **Latest Channel**: Alpha ([`v1.0.0-alpha.6`](https://github.com/iyuji9041-ops/Browser/releases/tag/v1.0.0-alpha.6)) — marked as a pre-release (`--prerelease`).
 - **Signing Note**: Signed release APKs (`assembleRelease`) are built in CI using the encrypted Zaswix release keystore stored in GitHub Repository Secrets and verified with `zipalign` + `apksigner`. If upgrading from an older debug-signed Alpha build, uninstall the debug build first before installing the release APK.
-- **Triggering a New Alpha Release**: Push a tag matching `v*` (for example `v1.0.0-alpha.6`) to run `.github/workflows/release.yml`, execute unit tests, assemble & verify the signed release APK, and publish it to GitHub Releases.
+- **Triggering a New Alpha Release**: Push a tag matching `v*` (for example `v1.0.0-alpha.7`) to run `.github/workflows/release.yml`, execute unit tests, assemble & verify the signed release APK, and publish it to GitHub Releases.
 
 ## Features
 

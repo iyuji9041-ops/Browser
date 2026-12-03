@@ -58,10 +58,42 @@ data class SiteSettings(
     val textSizePercent: Int? = null,
 )
 
+enum class DohMode(val id: String) {
+    OFF("off"),
+    FIRST("first"),
+    ONLY("only"),
+    ;
+
+    companion object {
+        fun fromId(raw: String?): DohMode? = entries.firstOrNull { it.id == raw }
+    }
+}
+
+enum class DohProvider(
+    val id: String,
+    val displayName: String,
+    val uri: String,
+) {
+    MULLVAD("mullvad", "Mullvad", "https://dns.mullvad.net/dns-query"),
+    CLOUDFLARE("cloudflare", "Cloudflare", "https://mozilla.cloudflare-dns.com/dns-query"),
+    QUAD9("quad9", "Quad9", "https://dns.quad9.net/dns-query"),
+    ADGUARD("adguard", "AdGuard", "https://dns.adguard-dns.com/dns-query"),
+    GOOGLE("google", "Google", "https://dns.google/dns-query"),
+    CUSTOM("custom", "Custom", ""),
+    ;
+
+    companion object {
+        fun fromId(raw: String?): DohProvider = entries.firstOrNull { it.id == raw } ?: MULLVAD
+    }
+}
+
 data class PrivacyPreferences(
     val searchEngine: SearchEngine = SearchEngine.DUCKDUCKGO,
     val httpsOnlyEnabled: Boolean = true,
-    val dohEnabled: Boolean = true,
+    val dohEnabled: Boolean = false,
+    val dohMode: DohMode = DohMode.OFF,
+    val dohProvider: DohProvider = DohProvider.MULLVAD,
+    val dohCustomUrl: String = "",
     val darkReaderEnabled: Boolean = false,
     val searchSuggestionsEnabled: Boolean = true,
     val passwordSavingEnabled: Boolean = true,
@@ -88,6 +120,9 @@ class BrowserPreferences(context: Context) {
         val SEARCH_ENGINE = stringPreferencesKey("search_engine_id")
         val HTTPS_ONLY = booleanPreferencesKey("https_only_enabled")
         val DOH_ENABLED = booleanPreferencesKey("doh_enabled")
+        val DOH_MODE = stringPreferencesKey("doh_mode")
+        val DOH_PROVIDER = stringPreferencesKey("doh_provider")
+        val DOH_CUSTOM_URL = stringPreferencesKey("doh_custom_url")
         val DARK_READER = booleanPreferencesKey("dark_reader_enabled")
         val SEARCH_SUGGESTIONS = booleanPreferencesKey("search_suggestions_enabled")
         val PASSWORD_SAVING = booleanPreferencesKey("password_saving_enabled")
@@ -102,10 +137,19 @@ class BrowserPreferences(context: Context) {
     }
 
     val preferencesFlow: Flow<PrivacyPreferences> = dataStore.data.map { prefs ->
+        // Default DoH to OFF (fast native system DNS) so slow mobile DoH endpoints never stall searches
+        // unless the user explicitly enables DoH and picks a provider.
+        val resolvedDohMode = DohMode.fromId(prefs[Keys.DOH_MODE])
+            ?: DohMode.OFF
+        val resolvedProvider = DohProvider.fromId(prefs[Keys.DOH_PROVIDER])
+        val customUrl = prefs[Keys.DOH_CUSTOM_URL].orEmpty().trim()
         PrivacyPreferences(
             searchEngine = SearchEngine.fromId(prefs[Keys.SEARCH_ENGINE]),
             httpsOnlyEnabled = prefs[Keys.HTTPS_ONLY] ?: true,
-            dohEnabled = prefs[Keys.DOH_ENABLED] ?: true,
+            dohEnabled = resolvedDohMode != DohMode.OFF,
+            dohMode = resolvedDohMode,
+            dohProvider = resolvedProvider,
+            dohCustomUrl = customUrl,
             darkReaderEnabled = prefs[Keys.DARK_READER] ?: false,
             searchSuggestionsEnabled = prefs[Keys.SEARCH_SUGGESTIONS] ?: true,
             passwordSavingEnabled = prefs[Keys.PASSWORD_SAVING] ?: true,
@@ -135,6 +179,17 @@ class BrowserPreferences(context: Context) {
     suspend fun setDohEnabled(enabled: Boolean) {
         dataStore.edit { prefs ->
             prefs[Keys.DOH_ENABLED] = enabled
+            prefs[Keys.DOH_MODE] = if (enabled) DohMode.FIRST.id else DohMode.OFF.id
+        }
+    }
+
+    suspend fun setDohConfig(mode: DohMode, provider: DohProvider, customUrl: String) {
+        val cleanCustom = sanitizeDohUrl(customUrl)
+        dataStore.edit { prefs ->
+            prefs[Keys.DOH_MODE] = mode.id
+            prefs[Keys.DOH_ENABLED] = mode != DohMode.OFF
+            prefs[Keys.DOH_PROVIDER] = provider.id
+            prefs[Keys.DOH_CUSTOM_URL] = cleanCustom
         }
     }
 
@@ -221,7 +276,10 @@ class BrowserPreferences(context: Context) {
         dataStore.edit { prefs ->
             prefs[Keys.SEARCH_ENGINE] = restored.searchEngine.id
             prefs[Keys.HTTPS_ONLY] = restored.httpsOnlyEnabled
-            prefs[Keys.DOH_ENABLED] = restored.dohEnabled
+            prefs[Keys.DOH_ENABLED] = restored.dohMode != DohMode.OFF
+            prefs[Keys.DOH_MODE] = restored.dohMode.id
+            prefs[Keys.DOH_PROVIDER] = restored.dohProvider.id
+            prefs[Keys.DOH_CUSTOM_URL] = sanitizeDohUrl(restored.dohCustomUrl)
             prefs[Keys.DARK_READER] = restored.darkReaderEnabled
             prefs[Keys.SEARCH_SUGGESTIONS] = restored.searchSuggestionsEnabled
             prefs[Keys.PASSWORD_SAVING] = restored.passwordSavingEnabled
@@ -312,6 +370,25 @@ class BrowserPreferences(context: Context) {
             if (value.isNullOrBlank()) return SiteTrackingProtectionLevel.STRICT
             return runCatching { SiteTrackingProtectionLevel.valueOf(value) }
                 .getOrDefault(SiteTrackingProtectionLevel.STRICT)
+        }
+
+        fun sanitizeDohUrl(rawUrl: String): String {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return ""
+            val parsed = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return ""
+            return if (parsed.scheme.equals("https", ignoreCase = true) && !parsed.host.isNullOrBlank()) {
+                trimmed
+            } else {
+                ""
+            }
+        }
+
+        fun resolveEffectiveDohUri(provider: DohProvider, customUrl: String): String {
+            return if (provider == DohProvider.CUSTOM) {
+                sanitizeDohUrl(customUrl).ifEmpty { DohProvider.MULLVAD.uri }
+            } else {
+                provider.uri
+            }
         }
 
         fun normalizeSiteHost(urlOrHost: String): String {

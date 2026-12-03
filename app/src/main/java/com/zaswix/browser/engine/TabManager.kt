@@ -130,10 +130,14 @@ class TabManager(
     private var builtInPageToolsExtension: WebExtension? = null
     private var builtInMediaExtension: WebExtension? = null
     private var activePageToolsPort: WebExtension.Port? = null
+    private val pageToolsPortsByTab = ConcurrentHashMap<String, WebExtension.Port>()
     private var cookieBridgePort: WebExtension.Port? = null
     private val pendingCookieRequests = ConcurrentHashMap<String, (String) -> Unit>()
     private val cachedSessionUserAgents = ConcurrentHashMap<String, String>()
     private var darkReaderEnabled: Boolean = false
+    @Volatile
+    var isActiveTabScrolledToTop: Boolean = true
+        private set
     @Volatile
     private var runtimeInitialized: Boolean = false
     private val runtime: GeckoRuntime
@@ -625,6 +629,8 @@ class TabManager(
         val closingIndex = currentState.tabs.indexOfFirst { it.id == tabId }
         if (closingIndex == -1) return
         onTabMediaCleared(tabId)
+        pageToolsPortsByTab.remove(tabId)
+        cachedSessionUserAgents.remove(tabId)
 
         val remaining = currentState.tabs.filterNot { it.id == tabId }
         val wasActive = currentState.activeTabId == tabId
@@ -1111,6 +1117,7 @@ class TabManager(
     private fun closeCurrentSession(detachOnly: Boolean) {
         val session = currentSession ?: return
         activePageToolsPort = null
+        isActiveTabScrolledToTop = true
         activeMediaSessionDelegate?.release()
         activeMediaSessionDelegate = null
         onSessionDetached(session)
@@ -1122,6 +1129,7 @@ class TabManager(
         session.permissionDelegate = null
         session.mediaSessionDelegate = null
         session.historyDelegate = null
+        session.scrollDelegate = null
 
         if (!detachOnly && session.isOpen) {
             session.close()
@@ -1195,7 +1203,10 @@ class TabManager(
             extension,
             object : WebExtension.MessageDelegate {
                 override fun onConnect(port: WebExtension.Port) {
-                    activePageToolsPort = port
+                    pageToolsPortsByTab[tabId] = port
+                    if (_state.value.activeTabId == tabId) {
+                        activePageToolsPort = port
+                    }
                     port.setDelegate(object : WebExtension.PortDelegate {
                         override fun onPortMessage(message: Any, port: WebExtension.Port) {
                             val json = message as? JSONObject
@@ -1203,17 +1214,18 @@ class TabManager(
                                 val readable = json.optBoolean("readable", false)
                                 updateTab(tabId) { it.copy(isReadable = readable) }
                             } else {
-                                syncCurrentPageToolsState(port)
+                                syncTabPageToolsState(tabId, port)
                             }
                         }
 
                         override fun onDisconnect(port: WebExtension.Port) {
+                            pageToolsPortsByTab.remove(tabId, port)
                             if (activePageToolsPort === port) {
                                 activePageToolsPort = null
                             }
                         }
                     })
-                    syncCurrentPageToolsState(port)
+                    syncTabPageToolsState(tabId, port)
                 }
             },
             NATIVE_APP_NAME,
@@ -1267,17 +1279,18 @@ class TabManager(
         )
     }
 
-    private fun syncCurrentPageToolsState(port: WebExtension.Port) {
-        val activeTab = _state.value.activeTab
+    private fun syncTabPageToolsState(tabId: String, port: WebExtension.Port) {
+        val tab = _state.value.tabs.firstOrNull { it.id == tabId }
         val payload = JSONObject()
             .put("type", "APPLY_STATE")
             .put("darkReader", darkReaderEnabled)
-            .put("readingMode", activeTab?.isReadingMode == true)
+            .put("readingMode", tab?.isReadingMode == true)
         runCatching { port.postMessage(payload) }
     }
 
     private fun postPageToolsMessage(payload: JSONObject) {
-        val port = activePageToolsPort ?: return
+        val activeId = _state.value.activeTabId
+        val port = (if (activeId != null) pageToolsPortsByTab[activeId] else null) ?: activePageToolsPort ?: return
         runCatching { port.postMessage(payload) }
     }
 
@@ -1455,9 +1468,23 @@ class TabManager(
             }
         }
 
+        // 5b. Scroll Delegate (Tracks whether the active viewport is at top for pull-to-refresh
+        // without mutating Compose TabsState on every scroll pixel)
+        isActiveTabScrolledToTop = true
+        session.scrollDelegate = object : GeckoSession.ScrollDelegate {
+            override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
+                if (session === currentSession) {
+                    isActiveTabScrolledToTop = scrollY <= 2
+                }
+            }
+        }
+
         // 6. Progress Delegate
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
+                if (session === currentSession) {
+                    isActiveTabScrolledToTop = true
+                }
                 // Clear prior page's detected media on main-frame navigation.
                 onTabMediaCleared(tabId)
                 updateTab(tabId) { tab ->
@@ -1492,7 +1519,7 @@ class TabManager(
                         isPrivate = isPrivateProvider(),
                     )
                 }
-                activePageToolsPort?.let { syncCurrentPageToolsState(it) }
+                (pageToolsPortsByTab[tabId] ?: activePageToolsPort)?.let { syncTabPageToolsState(tabId, it) }
             }
 
             override fun onProgressChange(session: GeckoSession, progress: Int) {

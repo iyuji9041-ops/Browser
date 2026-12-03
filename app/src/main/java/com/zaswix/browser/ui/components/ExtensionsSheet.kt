@@ -61,6 +61,7 @@ fun ExtensionsSheet(
     onDismiss: () -> Unit,
     onOpenPopup: (ManagedExtension) -> Unit,
     onOpenOptions: (ManagedExtension) -> Unit,
+    onToggleEnabled: (ManagedExtension, Boolean) -> Unit = { _, _ -> },
     onTogglePrivateBrowsing: (ManagedExtension, Boolean) -> Unit,
     onCheckForUpdates: () -> Unit,
     onInstallRecommended: (RecommendedExtension) -> Unit,
@@ -173,6 +174,9 @@ fun ExtensionsSheet(
                             extension = ext,
                             onOpenPopup = { onOpenPopup(ext) },
                             onOpenOptions = { onOpenOptions(ext) },
+                            onToggleEnabled = { enabled ->
+                                onToggleEnabled(ext, enabled)
+                            },
                             onTogglePrivateBrowsing = { allowed ->
                                 onTogglePrivateBrowsing(ext, allowed)
                             },
@@ -382,11 +386,12 @@ private fun ExtensionItemCard(
     extension: ManagedExtension,
     onOpenPopup: () -> Unit,
     onOpenOptions: () -> Unit,
+    onToggleEnabled: (Boolean) -> Unit,
     onTogglePrivateBrowsing: (Boolean) -> Unit,
     onUninstall: () -> Unit,
 ) {
-    val hasPopupAction = extension.primaryAction != null && extension.isActionEnabled
-    val hasOptionsPage = !extension.optionsPageUrl.isNullOrBlank()
+    val hasPopupAction = extension.isEnabled && extension.primaryAction != null && extension.isActionEnabled
+    val hasOptionsPage = extension.isEnabled && !extension.optionsPageUrl.isNullOrBlank()
 
     Surface(
         shape = MaterialTheme.shapes.medium,
@@ -443,10 +448,14 @@ private fun ExtensionItemCard(
                         }
                     }
                     val subtitleText = buildString {
+                        if (!extension.isEnabled) {
+                            append(stringResource(R.string.extensions_disabled_badge))
+                        }
                         if (extension.version.isNotEmpty()) {
+                            if (isNotEmpty()) append("  |  ")
                             append("v${extension.version}")
                         }
-                        if (!extension.actionTitle.isNullOrBlank() && extension.actionTitle != extension.name) {
+                        if (extension.isEnabled && !extension.actionTitle.isNullOrBlank() && extension.actionTitle != extension.name) {
                             if (isNotEmpty()) append("  |  ")
                             append(extension.actionTitle)
                         }
@@ -461,6 +470,18 @@ private fun ExtensionItemCard(
                         )
                     }
                 }
+                Switch(
+                    checked = extension.isEnabled,
+                    onCheckedChange = onToggleEnabled,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+                        checkedTrackColor = MaterialTheme.colorScheme.primary,
+                        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+                    ),
+                    modifier = Modifier.testTag("ext_enabled_switch_${extension.id}"),
+                )
                 IconButton(
                     onClick = onUninstall,
                     modifier = Modifier.testTag("ext_uninstall_${extension.id}"),

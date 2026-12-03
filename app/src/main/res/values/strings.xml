@@ -437,4 +437,11 @@
     <string name="snackbar_extractor_updated">Video extractor updated to latest version</string>
     <string name="snackbar_extractor_uptodate">Video extractor is already up to date</string>
     <string name="snackbar_extractor_update_failed">Could not update video extractor</string>
+    <string name="extensions_disabled_badge">Disabled</string>
+    <string name="snackbar_ext_toggle_failed">Could not change extension state</string>
+    <string name="settings_doh_mode_automatic">Automatic (Fallback)</string>
+    <string name="settings_doh_mode_strict">Strict (DoH Only)</string>
+    <string name="settings_doh_provider_label">Use Provider</string>
+    <string name="settings_doh_custom_hint">DNS Server (https://…)</string>
+    <string name="settings_doh_custom_save">Apply</string>
 </resources>

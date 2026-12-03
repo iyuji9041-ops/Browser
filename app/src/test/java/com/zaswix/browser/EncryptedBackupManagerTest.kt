@@ -56,7 +56,10 @@ class EncryptedBackupManagerTest {
         val prefs = PrivacyPreferences(
             searchEngine = SearchEngine.STARTPAGE,
             httpsOnlyEnabled = false,
-            dohEnabled = false,
+            dohEnabled = true,
+            dohMode = com.zaswix.browser.data.DohMode.FIRST,
+            dohProvider = com.zaswix.browser.data.DohProvider.QUAD9,
+            dohCustomUrl = "https://dns.example.com/dns-query",
             darkReaderEnabled = true,
             searchSuggestionsEnabled = false,
             passwordSavingEnabled = true,

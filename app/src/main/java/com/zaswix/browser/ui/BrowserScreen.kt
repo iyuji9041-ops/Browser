@@ -427,6 +427,15 @@ fun BrowserScreen(
                     ) {
                         GeckoWebView(
                             session = activeSession,
+                            isLoading = activeTab.isLoading,
+                            canPullToRefresh = {
+                                !isFullScreen &&
+                                    !activeTab.isBlank &&
+                                    !activeTab.isReadingMode &&
+                                    activeTab.crashState == TabCrashState.NONE &&
+                                    viewModel.isActiveTabScrolledToTop()
+                            },
+                            onRefresh = { viewModel.reloadOrStop() },
                             modifier = Modifier.fillMaxSize(),
                         )
                         if (!isFullScreen && activeTab.crashState != TabCrashState.NONE) {
@@ -684,6 +693,9 @@ fun BrowserScreen(
                 onOpenOptions = { ext ->
                     ext.optionsPageUrl?.let { viewModel.openExtensionOptions(it) }
                 },
+                onToggleEnabled = { ext, enabled ->
+                    viewModel.setExtensionEnabled(ext, enabled)
+                },
                 onTogglePrivateBrowsing = { ext, allowed ->
                     viewModel.setExtensionAllowedInPrivateBrowsing(ext, allowed)
                 },
@@ -790,6 +802,9 @@ fun BrowserScreen(
                 onToggleSearchSuggestions = { viewModel.setSearchSuggestionsEnabled(it) },
                 onToggleHttpsOnly = { viewModel.setHttpsOnlyEnabled(it) },
                 onToggleDoh = { viewModel.setDohEnabled(it) },
+                onChangeDohConfig = { mode, provider, customUrl ->
+                    viewModel.setDohConfig(mode, provider, customUrl)
+                },
                 onChangeGlobalTextSizePercent = { viewModel.setGlobalTextSizePercent(it) },
                 onToggleMediaDownloadButton = { viewModel.setMediaDownloadButtonEnabled(it) },
                 onToggleMediaAfterPlayback = { viewModel.setMediaButtonAfterPlaybackOnly(it) },

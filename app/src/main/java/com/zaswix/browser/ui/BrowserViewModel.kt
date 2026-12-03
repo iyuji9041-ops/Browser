@@ -11,6 +11,8 @@ import com.zaswix.browser.data.BookmarkRepository
 import com.zaswix.browser.data.BrowserPreferences
 import com.zaswix.browser.data.BrowserRepository
 import com.zaswix.browser.data.DetectedMedia
+import com.zaswix.browser.data.DohMode
+import com.zaswix.browser.data.DohProvider
 import com.zaswix.browser.data.DownloadRecord
 import com.zaswix.browser.data.EncryptedBackupManager
 import com.zaswix.browser.data.DownloadStatus
@@ -67,6 +69,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -437,7 +441,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             engineConfigured = true
             rt.autocompleteStorageDelegate = autocompleteDelegate
             GeckoRuntimeProvider.updateHttpsOnly(appContext, preferencesFlow.value.httpsOnlyEnabled)
-            GeckoRuntimeProvider.updateDnsOverHttps(appContext, preferencesFlow.value.dohEnabled)
+            GeckoRuntimeProvider.updateDnsOverHttps(
+                context = appContext,
+                mode = preferencesFlow.value.dohMode,
+                provider = preferencesFlow.value.dohProvider,
+                customUrl = preferencesFlow.value.dohCustomUrl,
+            )
             tabManager.applyTextSizeForActiveTab()
             DownloadForegroundService.registerCookieBridge { url ->
                 tabManager.queryCookiesForUrl(url, isPrivate = false)
@@ -484,15 +493,43 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun syncPreferencesWithRuntime() {
+        // Observe each runtime-bound setting distinctly so unrelated preference writes (like
+        // saving floating button position) never re-configure GeckoRuntime during scrolling/gestures.
         viewModelScope.launch {
-            preferencesStore.preferencesFlow.collect { prefs ->
-                GeckoRuntimeProvider.updateHttpsOnly(appContext, prefs.httpsOnlyEnabled)
-                GeckoRuntimeProvider.updateDnsOverHttps(appContext, prefs.dohEnabled)
-                tabManager.setDarkReaderEnabled(prefs.darkReaderEnabled)
-                tabManager.applyTextSizeForActiveTab()
-            }
+            preferencesStore.preferencesFlow
+                .map { it.httpsOnlyEnabled }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    GeckoRuntimeProvider.updateHttpsOnly(appContext, enabled)
+                }
+        }
+        viewModelScope.launch {
+            preferencesStore.preferencesFlow
+                .map { Triple(it.dohMode, it.dohProvider, it.dohCustomUrl) }
+                .distinctUntilChanged()
+                .collect { (mode, provider, customUrl) ->
+                    GeckoRuntimeProvider.updateDnsOverHttps(appContext, mode, provider, customUrl)
+                }
+        }
+        viewModelScope.launch {
+            preferencesStore.preferencesFlow
+                .map { it.darkReaderEnabled }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    tabManager.setDarkReaderEnabled(enabled)
+                }
+        }
+        viewModelScope.launch {
+            preferencesStore.preferencesFlow
+                .map { it.textSizePercent to it.siteSettingsByHost }
+                .distinctUntilChanged()
+                .collect {
+                    tabManager.applyTextSizeForActiveTab()
+                }
         }
     }
+
+    fun isActiveTabScrolledToTop(): Boolean = tabManager.isActiveTabScrolledToTop
 
     fun refreshDefaultBrowserStatus() {
         isDefaultBrowser.value = DefaultBrowserHelper.isDefaultBrowser(appContext)
@@ -673,7 +710,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val trimmed = query.trim()
 
         // Strictly disabled in Incognito mode or when turned off in Settings
-        if (isPrivate || !suggestionsEnabled || trimmed.length < 2) {
+        if (isPrivate || !suggestionsEnabled || trimmed.isEmpty()) {
             _omniboxSuggestions.value = emptyList()
             return
         }
@@ -684,6 +721,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             history = repository.history.value,
         )
         _omniboxSuggestions.value = localMatches
+
+        if (trimmed.length < 2) return
 
         val engine = preferencesFlow.value.searchEngine
         suggestionJob = viewModelScope.launch {
@@ -1195,6 +1234,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun setDohConfig(mode: DohMode, provider: DohProvider, customUrl: String) {
+        viewModelScope.launch {
+            preferencesStore.setDohConfig(mode, provider, customUrl)
+        }
+    }
+
     fun setPasswordSavingEnabled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesStore.setPasswordSavingEnabled(enabled)
@@ -1616,6 +1661,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 emitMessage(message)
             } finally {
                 isCheckingExtensionUpdates.value = false
+            }
+        }
+    }
+
+    fun setExtensionEnabled(info: ManagedExtension, enabled: Boolean) {
+        viewModelScope.launch {
+            val result = extensionManager.setExtensionEnabled(
+                extension = info.extension,
+                enabled = enabled,
+                activeSession = tabManager.state.value.activeSession,
+            )
+            if (result.isFailure) {
+                emitMessage(appContext.getString(R.string.snackbar_ext_toggle_failed))
             }
         }
     }

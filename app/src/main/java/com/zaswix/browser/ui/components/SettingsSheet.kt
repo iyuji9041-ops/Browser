@@ -3,7 +3,9 @@ package com.zaswix.browser.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -13,14 +15,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -28,6 +32,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.RadioButtonDefaults
 import androidx.compose.material3.Surface
@@ -36,6 +41,10 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -44,6 +53,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.zaswix.browser.R
 import com.zaswix.browser.data.AutoplayPolicy
+import com.zaswix.browser.data.BrowserPreferences
+import com.zaswix.browser.data.DohMode
+import com.zaswix.browser.data.DohProvider
 import com.zaswix.browser.data.PrivacyPreferences
 import com.zaswix.browser.engine.ManagedExtension
 import com.zaswix.browser.model.SearchEngine
@@ -61,6 +73,7 @@ fun SettingsSheet(
     onToggleSearchSuggestions: (Boolean) -> Unit,
     onToggleHttpsOnly: (Boolean) -> Unit,
     onToggleDoh: (Boolean) -> Unit,
+    onChangeDohConfig: (DohMode, DohProvider, String) -> Unit = { _, _, _ -> },
     onChangeGlobalTextSizePercent: (Int) -> Unit = {},
     onToggleMediaDownloadButton: (Boolean) -> Unit = {},
     onToggleMediaAfterPlayback: (Boolean) -> Unit = {},
@@ -321,6 +334,134 @@ fun SettingsSheet(
                             onCheckedChange = onToggleDoh,
                             testTag = "settings_doh_switch",
                         )
+                        if (preferences.dohMode != DohMode.OFF) {
+                            var showProviderMenu by remember { mutableStateOf(false) }
+                            var customUrlInput by remember(preferences.dohCustomUrl) {
+                                mutableStateOf(preferences.dohCustomUrl)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    listOf(
+                                        DohMode.FIRST to R.string.settings_doh_mode_automatic,
+                                        DohMode.ONLY to R.string.settings_doh_mode_strict,
+                                    ).forEach { (mode, labelRes) ->
+                                        val selected = preferences.dohMode == mode
+                                        Surface(
+                                            onClick = {
+                                                onChangeDohConfig(mode, preferences.dohProvider, customUrlInput)
+                                            },
+                                            shape = MaterialTheme.shapes.small,
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.primaryContainer
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerHigh
+                                            },
+                                            border = BorderStroke(
+                                                1.dp,
+                                                if (selected) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    MaterialTheme.colorScheme.outlineVariant
+                                                },
+                                            ),
+                                            modifier = Modifier.weight(1f),
+                                        ) {
+                                            Text(
+                                                text = stringResource(labelRes),
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurface
+                                                },
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Box {
+                                    OutlinedButton(
+                                        onClick = { showProviderMenu = true },
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("settings_doh_provider_button"),
+                                    ) {
+                                        Text(
+                                            text = "${stringResource(R.string.settings_doh_provider_label)}: ${preferences.dohProvider.displayName}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.ArrowDropDown,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                    DropdownMenu(
+                                        expanded = showProviderMenu,
+                                        onDismissRequest = { showProviderMenu = false },
+                                    ) {
+                                        DohProvider.entries.forEach { provider ->
+                                            DropdownMenuItem(
+                                                text = { Text(provider.displayName) },
+                                                onClick = {
+                                                    showProviderMenu = false
+                                                    onChangeDohConfig(
+                                                        preferences.dohMode,
+                                                        provider,
+                                                        customUrlInput,
+                                                    )
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (preferences.dohProvider == DohProvider.CUSTOM) {
+                                    val isValidCustom = BrowserPreferences.sanitizeDohUrl(customUrlInput).isNotEmpty()
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        OutlinedTextField(
+                                            value = customUrlInput,
+                                            onValueChange = { customUrlInput = it },
+                                            singleLine = true,
+                                            label = { Text(stringResource(R.string.settings_doh_custom_hint)) },
+                                            placeholder = { Text("https://dns.example.com/dns-query") },
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Button(
+                                            onClick = {
+                                                onChangeDohConfig(
+                                                    preferences.dohMode,
+                                                    DohProvider.CUSTOM,
+                                                    customUrlInput,
+                                                )
+                                            },
+                                            enabled = isValidCustom,
+                                        ) {
+                                            Text(stringResource(R.string.settings_doh_custom_save))
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

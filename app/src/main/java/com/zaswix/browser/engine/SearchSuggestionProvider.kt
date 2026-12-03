@@ -34,7 +34,7 @@ object SearchSuggestionProvider {
 
     private const val MAX_LOCAL_SUGGESTIONS = 3
     private const val MAX_REMOTE_SUGGESTIONS = 6
-    private const val TIMEOUT_MS = 2_500
+    private const val TIMEOUT_MS = 5_000
 
     fun buildLocalSuggestions(
         query: String,
@@ -42,7 +42,7 @@ object SearchSuggestionProvider {
         history: List<HistoryEntry>,
     ): List<OmniboxSuggestion> {
         val clean = query.trim()
-        if (clean.length < 2) return emptyList()
+        if (clean.isEmpty()) return emptyList()
 
         val seenUrls = HashSet<String>()
         val results = ArrayList<OmniboxSuggestion>(MAX_LOCAL_SUGGESTIONS)

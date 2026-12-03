@@ -79,6 +79,7 @@ data class ManagedExtension(
     val optionsPageUrl: String?,
     val openOptionsPageInTab: Boolean,
     val allowedInPrivateBrowsing: Boolean = false,
+    val isEnabled: Boolean = true,
     val extension: WebExtension,
     val actionState: ExtensionActionState = ExtensionActionState(),
 ) {
@@ -141,6 +142,7 @@ class ExtensionManager(
                 optionsPageUrl = meta.optionsPageUrl?.takeIf { it.isNotBlank() },
                 openOptionsPageInTab = meta.openOptionsPageInTab,
                 allowedInPrivateBrowsing = meta.allowedInPrivateBrowsing,
+                isEnabled = meta.enabled,
                 extension = ext,
                 actionState = actionsMap[ext.id] ?: ExtensionActionState(),
             )
@@ -416,6 +418,42 @@ class ExtensionManager(
     }
 
     /**
+     * Enables or disables a user-installed WebExtension without uninstalling it (mirrors Firefox's
+     * add-on toggle), updating toolbar action state and refreshing Gecko's persisted metadata.
+     */
+    suspend fun setExtensionEnabled(
+        extension: WebExtension,
+        enabled: Boolean,
+        activeSession: GeckoSession?,
+    ): Result<Unit> {
+        val result = runExtensionMutation(
+            errorMessage = "Failed to toggle extension state",
+        ) {
+            if (enabled) {
+                runtime.webExtensionController.enable(extension, WebExtensionController.EnableSource.USER)
+            } else {
+                runtime.webExtensionController.disable(extension, WebExtensionController.EnableSource.USER)
+            }
+        }
+        val updated = result.getOrNull()
+        if (updated != null) {
+            withContext(Dispatchers.Main.immediate) {
+                if (enabled) {
+                    attachExtensionDelegates(updated, activeSession)
+                } else {
+                    actionDelegate.removeExtensionActions(updated.id)
+                }
+            }
+        } else if (!enabled && result.isSuccess) {
+            withContext(Dispatchers.Main.immediate) {
+                actionDelegate.removeExtensionActions(extension.id)
+            }
+        }
+        refreshInstalledExtensions(activeSession)
+        return result.map { Unit }
+    }
+
+    /**
      * Toggles whether a specific WebExtension is permitted to run in private browsing tabs via
      * GeckoView's WebExtensionController, then refreshes the installed list so UI reflects Gecko's
      * authoritative persisted metadata state.
@@ -425,36 +463,45 @@ class ExtensionManager(
         allowed: Boolean,
         activeSession: GeckoSession?,
     ): Result<Unit> {
-        val updateResult = withContext(Dispatchers.Main.immediate) {
-            suspendCancellableCoroutine<Result<WebExtension?>> { continuation ->
-                runtime.webExtensionController.setAllowedInPrivateBrowsing(extension, allowed).accept(
-                    { updated ->
-                        if (continuation.isActive) {
-                            continuation.resume(Result.success(updated))
-                        }
-                    },
-                    { error ->
-                        if (continuation.isActive) {
-                            continuation.resume(
-                                Result.failure(
-                                    error ?: IllegalStateException("Failed to update private browsing permission"),
-                                ),
-                            )
-                        }
-                    },
-                )
-            }
+        val updateResult = runExtensionMutation(
+            errorMessage = "Failed to update private browsing permission",
+        ) {
+            runtime.webExtensionController.setAllowedInPrivateBrowsing(extension, allowed)
         }
 
         // Refresh installed extensions regardless of whether Gecko returned a new instance so the
         // switch always reflects the real state stored by WebExtensionController.
         updateResult.getOrNull()?.let { updatedExt ->
             withContext(Dispatchers.Main.immediate) {
-                attachExtensionDelegates(updatedExt, activeSession)
+                if (updatedExt.metaData.enabled) {
+                    attachExtensionDelegates(updatedExt, activeSession)
+                }
             }
         }
         refreshInstalledExtensions(activeSession)
         return updateResult.map { Unit }
+    }
+
+    private suspend fun runExtensionMutation(
+        errorMessage: String,
+        call: () -> GeckoResult<WebExtension>,
+    ): Result<WebExtension?> = withContext(Dispatchers.Main.immediate) {
+        suspendCancellableCoroutine { continuation ->
+            call().accept(
+                { updated ->
+                    if (continuation.isActive) {
+                        continuation.resume(Result.success(updated))
+                    }
+                },
+                { error ->
+                    if (continuation.isActive) {
+                        continuation.resume(
+                            Result.failure(error ?: IllegalStateException(errorMessage)),
+                        )
+                    }
+                },
+            )
+        }
     }
 
     /**

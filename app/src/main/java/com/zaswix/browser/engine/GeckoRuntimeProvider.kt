@@ -1,6 +1,9 @@
 package com.zaswix.browser.engine
 
 import android.content.Context
+import com.zaswix.browser.data.BrowserPreferences
+import com.zaswix.browser.data.DohMode
+import com.zaswix.browser.data.DohProvider
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
@@ -43,8 +46,8 @@ object GeckoRuntimeProvider {
         val runtimeSettings = GeckoRuntimeSettings.Builder()
             .contentBlocking(contentBlockingSettings)
             .allowInsecureConnections(GeckoRuntimeSettings.HTTPS_ONLY)
-            .trustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_FIRST)
-            .trustedRecursiveResolverUri(DEFAULT_DOH_URI)
+            .trustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
+            .trustedRecursiveResolverUri(DohProvider.MULLVAD.uri)
             .preferredColorScheme(GeckoRuntimeSettings.COLOR_SCHEME_DARK)
             .automaticFontSizeAdjustment(true)
             .aboutConfigEnabled(false)
@@ -70,13 +73,25 @@ object GeckoRuntimeProvider {
         )
     }
 
-    fun updateDnsOverHttps(context: Context, enabled: Boolean) {
+    fun updateDnsOverHttps(
+        context: Context,
+        mode: DohMode,
+        provider: DohProvider,
+        customUrl: String,
+    ) {
         val runtime = getOrNull() ?: return
-        if (enabled) {
-            runtime.settings.setTrustedRecursiveResolverUri(DEFAULT_DOH_URI)
-            runtime.settings.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_FIRST)
-        } else {
+        if (mode == DohMode.OFF) {
             runtime.settings.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
+        } else {
+            val resolvedUri = BrowserPreferences.resolveEffectiveDohUri(provider, customUrl)
+            runtime.settings.setTrustedRecursiveResolverUri(resolvedUri)
+            runtime.settings.setTrustedRecursiveResolverMode(
+                when (mode) {
+                    DohMode.ONLY -> GeckoRuntimeSettings.TRR_MODE_ONLY
+                    DohMode.FIRST -> GeckoRuntimeSettings.TRR_MODE_FIRST
+                    DohMode.OFF -> GeckoRuntimeSettings.TRR_MODE_OFF
+                },
+            )
         }
     }
 

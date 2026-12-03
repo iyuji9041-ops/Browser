@@ -246,6 +246,9 @@ object EncryptedBackupManager {
             .put("searchEngineId", preferences.searchEngine.id)
             .put("httpsOnlyEnabled", preferences.httpsOnlyEnabled)
             .put("dohEnabled", preferences.dohEnabled)
+            .put("dohMode", preferences.dohMode.id)
+            .put("dohProvider", preferences.dohProvider.id)
+            .put("dohCustomUrl", preferences.dohCustomUrl)
             .put("darkReaderEnabled", preferences.darkReaderEnabled)
             .put("searchSuggestionsEnabled", preferences.searchSuggestionsEnabled)
             .put("passwordSavingEnabled", preferences.passwordSavingEnabled)
@@ -307,10 +310,19 @@ object EncryptedBackupManager {
             emptyMap()
         }
 
+        val restoredDohEnabled = prefsObj.optBoolean("dohEnabled", false)
+        val restoredDohMode = DohMode.fromId(prefsObj.optString("dohMode").takeIf { it.isNotBlank() })
+            ?: if (restoredDohEnabled) DohMode.FIRST else DohMode.OFF
+        val restoredDohProvider = DohProvider.fromId(prefsObj.optString("dohProvider").takeIf { it.isNotBlank() })
+        val restoredDohCustom = BrowserPreferences.sanitizeDohUrl(prefsObj.optString("dohCustomUrl"))
+
         val preferences = PrivacyPreferences(
             searchEngine = SearchEngine.fromId(prefsObj.optString("searchEngineId")),
             httpsOnlyEnabled = prefsObj.optBoolean("httpsOnlyEnabled", true),
-            dohEnabled = prefsObj.optBoolean("dohEnabled", true),
+            dohEnabled = restoredDohMode != DohMode.OFF,
+            dohMode = restoredDohMode,
+            dohProvider = restoredDohProvider,
+            dohCustomUrl = restoredDohCustom,
             darkReaderEnabled = prefsObj.optBoolean("darkReaderEnabled", false),
             searchSuggestionsEnabled = prefsObj.optBoolean("searchSuggestionsEnabled", true),
             passwordSavingEnabled = prefsObj.optBoolean("passwordSavingEnabled", true),

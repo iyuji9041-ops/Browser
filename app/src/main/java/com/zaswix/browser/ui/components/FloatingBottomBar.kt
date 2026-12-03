@@ -105,7 +105,9 @@ fun FloatingBottomBar(
 
     var urlFieldValue by remember { mutableStateOf(TextFieldValue("")) }
 
-    LaunchedEffect(isEditingUrl, currentUrl) {
+    // Key strictly on isEditingUrl (not currentUrl) so background URL updates mid-typing never
+    // reset urlFieldValue or clear active search suggestions.
+    LaunchedEffect(isEditingUrl) {
         if (isEditingUrl) {
             val editableText = if (activeTab == null || activeTab.isBlank) "" else currentUrl
             urlFieldValue = TextFieldValue(
