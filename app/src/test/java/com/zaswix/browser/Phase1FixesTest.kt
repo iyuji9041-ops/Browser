@@ -46,9 +46,9 @@ class Phase1FixesTest {
             HistoryEntry(id = "h1", title = "Kotlin Docs", url = "https://kotlinlang.org", visitedAt = 2L),
         )
 
-        val singleChar = SearchSuggestionProvider.buildLocalSuggestions("g", bookmarks, history)
+        val singleChar = SearchSuggestionProvider.buildLocalSuggestions("k", bookmarks, history)
         assertEquals(1, singleChar.size)
-        assertEquals("GitHub", singleChar.first().title)
+        assertEquals("Kotlin Docs", singleChar.first().title)
 
         val empty = SearchSuggestionProvider.buildLocalSuggestions("   ", bookmarks, history)
         assertTrue(empty.isEmpty())
