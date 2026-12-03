@@ -64,7 +64,7 @@ object YtDlpMediaEngine {
     private var initialized: Boolean = false
 
     const val DEFAULT_VIDEO_SELECTOR =
-        "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best"
+        "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best[ext=mp4]/best"
 
     private suspend fun ensureInitialized(context: Context) {
         if (initialized) return
@@ -173,6 +173,12 @@ object YtDlpMediaEngine {
         }
     }
 
+    internal fun looksLikeRequestedFormatUnavailable(message: String?): Boolean {
+        val lower = message?.lowercase(Locale.US).orEmpty()
+        return lower.contains("requested format is not available") ||
+            lower.contains("no video formats found")
+    }
+
     internal fun looksLikeOutdatedExtractorError(message: String?): Boolean {
         val lower = message?.lowercase(Locale.US).orEmpty()
         if (lower.isBlank()) return false
@@ -183,8 +189,56 @@ object YtDlpMediaEngine {
             lower.contains("n challenge") ||
             lower.contains("nsig") ||
             lower.contains("signature extraction") ||
-            lower.contains("requested format is not available") ||
             lower.contains("http error 403")
+    }
+
+    internal fun formatNetscapeCookieContents(pageUrl: String, rawCookie: String): String {
+        val host = runCatching { URI(pageUrl).host?.trim().orEmpty() }.getOrDefault("")
+        if (host.isEmpty() || rawCookie.isBlank()) return ""
+        val domain = if (host.startsWith(".")) host else ".$host"
+        val isHttps = pageUrl.startsWith("https://", ignoreCase = true)
+        val secureFlag = if (isHttps) "TRUE" else "FALSE"
+
+        val sb = StringBuilder("# Netscape HTTP Cookie File\n")
+        var count = 0
+        rawCookie.split(';').forEach { pair ->
+            val trimmed = pair.trim()
+            val eqIdx = trimmed.indexOf('=')
+            if (eqIdx > 0) {
+                val name = trimmed.substring(0, eqIdx).trim()
+                val value = trimmed.substring(eqIdx + 1).trim()
+                if (name.isNotEmpty() && !name.contains('\t') && !name.contains('\n')) {
+                    sb.append(domain)
+                        .append('\t')
+                        .append("TRUE")
+                        .append('\t')
+                        .append('/')
+                        .append('\t')
+                        .append(secureFlag)
+                        .append('\t')
+                        .append("2147483647")
+                        .append('\t')
+                        .append(name)
+                        .append('\t')
+                        .append(value.replace("\r", "").replace("\n", ""))
+                        .append('\n')
+                    count++
+                }
+            }
+        }
+        return if (count > 0) sb.toString() else ""
+    }
+
+    private fun createTempCookieFile(context: Context, pageUrl: String, rawCookie: String?): File? {
+        if (rawCookie.isNullOrBlank()) return null
+        val content = formatNetscapeCookieContents(pageUrl, rawCookie)
+        if (content.isEmpty()) return null
+        return runCatching {
+            val dir = File(context.applicationContext.cacheDir, "ytdlp_tmp").apply { mkdirs() }
+            File.createTempFile("cookies_", ".txt", dir).apply {
+                writeText(content)
+            }
+        }.getOrNull()
     }
 
     suspend fun fetchVideoMetadata(
@@ -231,38 +285,43 @@ object YtDlpMediaEngine {
         isPrivate: Boolean,
     ): Result<YtDlpExtractedMetadata> = runCatching {
         ensureInitialized(context)
-        val request = YoutubeDLRequest(cleanUrl).apply {
-            addOption("--no-playlist")
-            addOption("--no-warnings")
-            addOption("--socket-timeout", "15")
-            addOption("--retries", "3")
-            addOption("--extractor-retries", "3")
-            if (isPrivate) {
-                addOption("--no-cache-dir")
+        val cookieFile = createTempCookieFile(context, cleanUrl, cookie)
+        try {
+            val request = YoutubeDLRequest(cleanUrl).apply {
+                addOption("--no-playlist")
+                addOption("--no-warnings")
+                addOption("--socket-timeout", "15")
+                addOption("--retries", "3")
+                addOption("--extractor-retries", "3")
+                if (isPrivate) {
+                    addOption("--no-cache-dir")
+                }
+                if (userAgent.isNotBlank()) {
+                    addOption("--user-agent", userAgent)
+                }
+                if (referer.isNotBlank()) {
+                    addOption("--referer", referer)
+                }
+                if (cookieFile != null && cookieFile.exists()) {
+                    addOption("--cookies", cookieFile.absolutePath)
+                }
             }
-            if (userAgent.isNotBlank()) {
-                addOption("--user-agent", userAgent)
-            }
-            if (referer.isNotBlank()) {
-                addOption("--referer", referer)
-            }
-            if (!cookie.isNullOrBlank()) {
-                addOption("--add-header", "Cookie:$cookie")
-            }
+            val info = YoutubeDL.getInstance().getInfo(request)
+            val title = info.title?.trim()?.takeIf { it.isNotEmpty() }.orEmpty()
+            val poster = info.thumbnail?.trim()?.takeIf {
+                it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
+            }.orEmpty()
+            val duration = info.duration.toDouble().let { if (it > 0.0) it else -1.0 }
+            val variants = buildVariantsFromVideoFormats(cleanUrl, info.formats.orEmpty())
+            YtDlpExtractedMetadata(
+                title = title,
+                posterUrl = poster,
+                durationSeconds = duration,
+                variants = variants,
+            )
+        } finally {
+            runCatching { cookieFile?.delete() }
         }
-        val info = YoutubeDL.getInstance().getInfo(request)
-        val title = info.title?.trim()?.takeIf { it.isNotEmpty() }.orEmpty()
-        val poster = info.thumbnail?.trim()?.takeIf {
-            it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)
-        }.orEmpty()
-        val duration = info.duration.toDouble().let { if (it > 0.0) it else -1.0 }
-        val variants = buildVariantsFromVideoFormats(cleanUrl, info.formats.orEmpty())
-        YtDlpExtractedMetadata(
-            title = title,
-            posterUrl = poster,
-            durationSeconds = duration,
-            variants = variants,
-        )
     }
 
     suspend fun downloadWithYtDlp(
@@ -290,6 +349,7 @@ object YtDlpMediaEngine {
                 cleanUrl = cleanUrl,
                 formatSelector = formatSelector,
                 audioFormat = audioFormat,
+                forceMergeMp4 = true,
                 workDir = workDir,
                 userAgent = userAgent,
                 cookie = cookie,
@@ -301,6 +361,29 @@ object YtDlpMediaEngine {
         } catch (ce: CancellationException) {
             throw ce
         } catch (err: Throwable) {
+            val cleanAudioExt = audioFormat.trim().lowercase(Locale.US)
+            if (looksLikeRequestedFormatUnavailable(err.message) &&
+                cleanAudioExt.isEmpty() &&
+                formatSelector.trim() != "best"
+            ) {
+                // [generic] and single-stream HLS/MP4 sites often omit height metadata; retry with
+                // plain "-f best" and without forcing --merge-output-format mp4.
+                workDir.listFiles()?.forEach { runCatching { it.deleteRecursively() } }
+                return@withContext executeYtDlpDownload(
+                    context = context,
+                    cleanUrl = cleanUrl,
+                    formatSelector = "best",
+                    audioFormat = audioFormat,
+                    forceMergeMp4 = false,
+                    workDir = workDir,
+                    userAgent = userAgent,
+                    cookie = cookie,
+                    referer = referer,
+                    isPrivate = isPrivate,
+                    processId = processId,
+                    onProgress = onProgress,
+                )
+            }
             if (looksLikeOutdatedExtractorError(err.message)) {
                 val updateRes = runCatching { updateExtractorResult(context) }.getOrNull()
                 if (updateRes?.outcome == YtDlpUpdateOutcome.UPDATED) {
@@ -310,6 +393,7 @@ object YtDlpMediaEngine {
                         cleanUrl = cleanUrl,
                         formatSelector = formatSelector,
                         audioFormat = audioFormat,
+                        forceMergeMp4 = true,
                         workDir = workDir,
                         userAgent = userAgent,
                         cookie = cookie,
@@ -329,6 +413,7 @@ object YtDlpMediaEngine {
         cleanUrl: String,
         formatSelector: String,
         audioFormat: String,
+        forceMergeMp4: Boolean,
         workDir: File,
         userAgent: String,
         cookie: String?,
@@ -343,6 +428,7 @@ object YtDlpMediaEngine {
         }
 
         val cleanAudioExt = audioFormat.trim().lowercase(Locale.US)
+        val cookieFile = createTempCookieFile(context, cleanUrl, cookie)
         val request = YoutubeDLRequest(cleanUrl).apply {
             addOption("--no-playlist")
             addOption("--no-warnings")
@@ -363,8 +449,8 @@ object YtDlpMediaEngine {
             if (referer.isNotBlank()) {
                 addOption("--referer", referer)
             }
-            if (!cookie.isNullOrBlank()) {
-                addOption("--add-header", "Cookie:$cookie")
+            if (cookieFile != null && cookieFile.exists()) {
+                addOption("--cookies", cookieFile.absolutePath)
             }
             if (cleanAudioExt.isNotEmpty()) {
                 addOption("-f", "bestaudio/best")
@@ -372,7 +458,9 @@ object YtDlpMediaEngine {
                 addOption("--audio-format", cleanAudioExt)
             } else {
                 addOption("-f", formatSelector.ifBlank { DEFAULT_VIDEO_SELECTOR })
-                addOption("--merge-output-format", "mp4")
+                if (forceMergeMp4) {
+                    addOption("--merge-output-format", "mp4")
+                }
             }
         }
 
@@ -397,6 +485,8 @@ object YtDlpMediaEngine {
         } catch (ie: InterruptedException) {
             cancelProcess(processId)
             throw CancellationException("Download cancelled", ie)
+        } finally {
+            runCatching { cookieFile?.delete() }
         }
 
         val outputFile = workDir.listFiles()
@@ -626,7 +716,7 @@ object YtDlpMediaEngine {
     }
 
     internal fun videoSelectorForMaxHeight(height: Int): String {
-        return "bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=$height]+bestaudio/best[height<=$height]"
+        return "bestvideo[height<=$height][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=$height]+bestaudio/best[height<=$height]/best[ext=mp4]/best"
     }
 
     internal fun formatApproxSize(bytes: Long): String {

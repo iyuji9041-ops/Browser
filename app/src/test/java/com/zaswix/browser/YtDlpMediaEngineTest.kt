@@ -130,4 +130,23 @@ class YtDlpMediaEngineTest {
             YtDlpMediaEngine.formatEngineStatusLabel(null),
         )
     }
+
+    @Test
+    fun `format selectors include best fallback and Netscape cookie export avoids deprecated header`() {
+        assertTrue(YtDlpMediaEngine.DEFAULT_VIDEO_SELECTOR.endsWith("/best"))
+        assertTrue(YtDlpMediaEngine.videoSelectorForMaxHeight(720).endsWith("/best"))
+        assertTrue(
+            YtDlpMediaEngine.looksLikeRequestedFormatUnavailable(
+                "ERROR: [generic] clip: Requested format is not available. Use --list-formats",
+            ),
+        )
+
+        val netscape = YtDlpMediaEngine.formatNetscapeCookieContents(
+            pageUrl = "https://example.com/watch/123",
+            rawCookie = "session_id=abc123; theme=dark",
+        )
+        assertTrue(netscape.startsWith("# Netscape HTTP Cookie File"))
+        assertTrue(netscape.contains(".example.com\tTRUE\t/\tTRUE\t2147483647\tsession_id\tabc123"))
+        assertTrue(netscape.contains(".example.com\tTRUE\t/\tTRUE\t2147483647\ttheme\tdark"))
+    }
 }
